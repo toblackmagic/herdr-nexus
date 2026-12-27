@@ -18,6 +18,33 @@ batches = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(batches)
 
 
+class WorkerGridTest(unittest.TestCase):
+    def test_split_direction_after_redraw(self):
+        full = dict(cols=159, rows=46)
+        left = dict(cols=77, rows=46)
+        top = dict(cols=159, rows=21)
+        quarter = dict(cols=77, rows=21)
+        for sizes, expected in [
+            ([left, left], ("a", "down")),
+            ([top, top], ("a", "right")),
+            ([full, left], None),
+            ([quarter, quarter, left], ("c", "down")),
+            ([quarter, top, quarter], ("b", "right")),
+            ([left, left, left], None),
+        ]:
+            with self.subTest(sizes=sizes):
+                self.assertEqual(batches.worker_split(dict(zip("abc", sizes)), full), expected)
+
+    def test_stale_dimensions_are_retried(self):
+        tab = {"name": "workers-01", "terminals": [{"terminal": t} for t in "ab"]}
+        full = dict(cols=159, rows=46)
+        half = dict(cols=77, rows=46)
+        stale = dict(cols=159, rows=21)
+        with patch.object(batches, "command", side_effect=[full, stale, stale, full, half,
+                                                            half, half, half, half]), patch.object(batches.time, "sleep"):
+            self.assertEqual(batches.split_worker_tab(tab, "lead"), ("a", "down"))
+
+
 class BatchTest(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -110,6 +137,19 @@ class BatchTest(unittest.TestCase):
 
     def row(self, batch):
         return next(row for row in json.loads(self.cli("list")) if row["batch"] == batch)
+
+    def test_profile_cannot_be_shadowed_by_manual_launch(self):
+        with self.assertRaisesRegex(ValueError, "--profile"):
+            self.cli("dispatch", "--worker", self.profile, "--batch", "01",
+                     "--cwd", str(self.project), "--task", str(self.task), "--", "codex")
+
+    def test_duty_change_requires_new_session(self):
+        self.dispatch("01")
+        self.cli("save-profile", "--id", self.profile, "--version", "1", "--name", "reviewer",
+                 "--duty", "implementation", "--agent", "codex", "--launch", "codex --no-daemon")
+        with self.assertRaisesRegex(ValueError, "职责"):
+            self.dispatch("02", "--resume", self.address, "--keep-launch")
+        self.assertFalse(self.sends)
 
     def test_chinese_profile_survives_dispatch_and_later_edits(self):
         fields = ("--id", self.profile, "--agent", "codex", "--launch", "codex --no-daemon")

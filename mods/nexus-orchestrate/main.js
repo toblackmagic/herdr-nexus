@@ -203,16 +203,25 @@ export default class Batches extends View {
       || this.programs.get(row.worker) || (p?.shell ? null : p);
   }
 
-  running(row) {
+  liveStatus(row) {
     const terminal = this.live.get(row.address);
-    return (row.state === "dispatched" || row.state === "dispatching")
-      && terminal?.status === "working" && terminal.labels?.batch === row.batch
-      && terminal.labels.worker === row.worker;
+    return !row.historical && (row.state === "dispatched" || row.state === "dispatching")
+      && terminal?.labels?.batch === row.batch
+      && terminal.labels.worker === row.worker ? terminal.status : null;
+  }
+
+  running(row) {
+    return this.liveStatus(row) === "working";
+  }
+
+  label(row) {
+    if (this.liveStatus(row) === "blocked") return "Blocked · Check terminal";
+    return this.running(row) ? "Running" : stateLabel(row);
   }
 
   tone(row, t) {
     if (this.running(row)) return palette().accent;
-    const tone = states[row.state]?.tone;
+    const tone = this.liveStatus(row) === "blocked" ? states.blocked.tone : states[row.state]?.tone;
     if (!settings().dark) return t[tone] || t.muted;
     return {ansi1:"#ff8995", ansi2:"#62e4b1", ansi3:"#ffca75", ansi4:"#89abff",
       ansi6:"#65e2f5"}[tone] || t.muted;
@@ -254,7 +263,7 @@ export default class Batches extends View {
     line.child(h_flex().flex_none().items_center().gap(4).px(6).py(2).rounded(4).bg(t.raised)
       .child(div().size(7).rounded(4).bg(tone)
         .when(this.running(row), el => el.loop("opacity", {from:0.3, to:1, period:1400})))
-      .child(div().text_size(11).font_semibold().text_color(tone).child(this.running(row) ? "Running" : stateLabel(row))));
+      .child(div().text_size(11).font_semibold().text_color(tone).child(this.label(row))));
     return v_flex().gap(6).child(line).child(info);
   }
 

@@ -7,6 +7,14 @@ compatibility: Requires an installed Herdr Nexus layout, a running local Herdr A
 
 # Herdr Nexus
 
+## Mandatory Worker configuration rules
+
+- Before each dispatch, retry, revision or resume, read `profiles`. Match the work to the saved duty. Record the profile ID, version and relevant responsibility in the brief. A Worker must flag out-of-scope work before acting.
+- Dispatch with `--profile` and the full saved command. Compare the snapshot, terminal arguments (excluding the task envelope), displayed model and permission mode. Never bypass a profile with a temporary command. Use `--keep-launch` only when explicitly requested.
+- During orchestration, independently correct confirmed launch incompatibilities such as renamed flags, moved binaries or broken quoting. Verify equivalence using the installed CLI help, executable identity and error output. Preserve duties, wrapper behavior, agent, account, provider, model, reasoning level, permission policy and all other intended behavior. Never treat a gateway denial as permission to change modes.
+- Check whether the previous task started before retrying. Preserve the original profile privately. Update only the launch field using `save-profile` with the existing ID, version and unchanged metadata. On a version conflict, re-read and reassess. Verify the saved command in a fresh session with a harmless probe, then continue without pausing for routine confirmation. If verification fails, revert only your own edit using the matching version.
+- When equivalence cannot be established, preserve the original settings and continue independent work. In the final report include the cause, redacted changes, verification, rollback and remaining limitations. Never count a degraded run as a pass.
+
 A **profile** stores a role, responsibilities, agent and launch command. A **Worker** is one terminal using that profile. A **batch** tracks one assignment, its brief, receipt and review.
 
 - **Worker receiving a task** — Read the indicated brief first. Follow [Worker protocol](#worker-protocol) and stop after your receipt.
@@ -50,12 +58,12 @@ The helper returns newest first. Match `space`, `main`, `worker` (profile ID), `
 | `dispatch_failed` | Dispatch failed | Check whether the task reached the terminal |
 | `superseded` | Superseded | Consult the previous record for context |
 
-**Running** appears while a matching live Worker reports `working` during dispatch or after delivery. A later delivered batch on the same terminal moves earlier entries into **History**. Pending and failed sends leave the previous entry visible. Check **No live terminal** for unresolved work. The approval count covers current live cards.
+**Running** appears while a matching live Worker reports `working` during dispatch or after delivery. **Blocked · Check terminal** reflects a live prompt. Inspect the terminal before acting. Only a verified Worker receipt changes the recorded batch state. A later delivered batch on the same terminal moves earlier entries into **History**. Pending and failed sends leave the previous entry visible. Check **No live terminal** for unresolved work. The approval count covers current live cards.
 
 ## Prepare a delegation
 
 1. Use `herdr-app` for window structure and `hc` for programs, status and messages. Compare `herdr-app ls` with `hc get "$main" --json` for the candidate lead. Match the conversation, live program, working directory and pane. Focus and `HC_TERMINAL_ID` can be stale. Ask which pane owns the task if ambiguity remains.
-2. Choose profiles by responsibility and launch command. Verify the requested program and model. Workers use the configured account, permissions and resources. Only edit profiles when requested. If no profile fits, identify the missing role or launch setting. Preserve model choices on failure.
+2. Choose profiles by responsibility and launch command. Verify the requested program and model. Workers use the configured account, permissions and resources. Limit automatic edits to the compatibility repairs above. If no profile fits, identify the missing role or launch setting. Preserve model choices on failure.
 3. Check the lead has a dedicated tab and resolve any conflicting `master` ownership. Register on first delegation or a change of lead. Registration labels the terminal `role=main`, names its tab `master` and may move its own Workers into separate tabs. Compare the returned ID with the intended Space before continuing.
 
 ```sh
@@ -77,7 +85,9 @@ job=$(mktemp -d "${TMPDIR:-/tmp}/herdr-nexus.XXXXXX")
 
 Record relevant staged and unstaged changes in allowed paths, ownership and the starting revision. Redact private data. Preserve existing changes and stashes. Parallelize independent assignments with disjoint writes. Give shared interfaces, ports, simulators, databases and build directories one owner at a time. Hold dependent work until its prerequisite passes review.
 
-Use a fresh number such as `01-api` or `02-ui` for every assignment, including follow-ups. Write the file before dispatch. Its first level-one heading becomes the card title. Replace all example paths with agreed absolute paths, including the actual report path under `$job`. Verify both processes can access them.
+For synthetic exercises, list the only allowed inputs, commands and report path. Supply the baseline yourself. Example for a question drill: “Use only this brief. The simulated sample size is missing. Explain the impact and suggest a value. Return QUESTION without searching the repository, running commands or writing a report.” Supply the missing input in a new follow-up batch.
+
+Use a fresh number such as `01-api` or `02-ui` for every assignment, including follow-ups. Before writing the brief, match the entire ID against `[0-9]{1,3}[a-z]?(?:-[a-z0-9_-]+)?`. For example, `2b-ui` is valid and `v1-3` is invalid. Write the file before dispatch. Its first level-one heading becomes the card title. Replace all example paths with agreed absolute paths, including the actual report path under `$job`. Verify both processes can access them.
 
 ```markdown
 # Check response fields
@@ -110,7 +120,16 @@ worker=$(python3 "$batchctl" --main "$main" dispatch \
 
 The helper launches a direct child via `hc connect` and places it with `terminal.keep`. Tabs start at `workers-01` and hold up to four Workers each. Track each address separately even when several Workers share a profile. Inspect the ledger and screen on failure before retrying.
 
-For first delivery, the helper normally appends the task as an argument. A direct `kimi` launch defaults to interactive delivery. Use `--delivery send` for other agents that need to report readiness first. Check any trust or permission prompt with the user when required.
+For first delivery, the helper normally appends the task as an argument. A direct `kimi` launch defaults to interactive delivery. Use `--delivery send` for other agents that need to report readiness first.
+
+**Check every fresh session before a long wait**, including recovery launches. Run `hc get ADDRESS --json` to verify parent, batch, program and working directory. Run `hc read ADDRESS --lines 60` even if status is missing. Repeat on a blocked event. If options are clipped, temporarily zoom the target pane, then restore the layout and lead focus.
+
+1. Match the trust prompt to the exact authorized project or worktree. Apply existing authorization directly. For Pi’s `Trust project folder?`, use `hc keys ADDRESS enter` once when project-level `Trust` is selected and authorized. For session-only authorization select `Trust (this session only)`. Never trust the parent. Pause on ambiguous paths or insufficient authorization.
+2. When Claude Code shows `Auto mode can't check actions in this session` with `enter to stay in auto mode`, press Enter once to preserve Auto. This can appear on first tool use. Avoid Shift+Tab, which changes modes.
+3. Read the screen after each key action. A separate approval may default to No. Check the exact command or file and scope. Select one-time Yes only for necessary authorized actions, verify the selection, then confirm. Decline unrelated exploration. Report gateway limitations and any manual approvals.
+4. Verify whether the original assignment started or finished before retrying. Trust and approval dialogs alone do not justify changing the launch command or resending the task.
+
+After filling a Worker tab, compare the four terminals’ rows and columns with the lead using `hc get ADDRESS --json`. Each should occupy about half the width and height. Four addresses alone do not confirm a grid.
 
 Choose one wait command for the situation. Timeouts are in seconds.
 
@@ -145,7 +164,7 @@ End with exactly one unquoted line, substituting the actual batch and result. Se
 
 ## Record and review
 
-Set `receipt` to the verified final line. For completion, check that the resolved path matches the agreed report, is within scope and contains a nonempty regular file. Record the original line against the latest batch for that Worker.
+On narrow panes, check for visual wrapping of the final line against the exact batch and report path. Never infer missing text from the dispatch prompt. Set `receipt` to the verified final line. For completion, check that the resolved path matches the agreed report, is within scope and contains a nonempty regular file. Record the original line against the latest batch for that Worker.
 
 ```sh
 python3 "$batchctl" --main "$main" reply "$worker" 01-api "$receipt"

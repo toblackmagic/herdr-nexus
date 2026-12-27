@@ -164,24 +164,39 @@ def spanning_worker(sizes, dimension):
     return None
 
 
-def split_worker_tab(tab):
+def worker_split(sizes, full):
+    # A focus change is not evidence of pane geometry during a redraw.
+    first = next(iter(sizes))
+    if len(sizes) == 2:
+        horizontal = all(s["cols"] < full["cols"] * .8 and
+                         s["rows"] >= full["rows"] * .9 for s in sizes.values())
+        vertical = all(s["rows"] < full["rows"] * .8 and
+                       s["cols"] >= full["cols"] * .9 for s in sizes.values())
+        if horizontal:
+            return first, "down"
+        if vertical:
+            return first, "right"
+    else:
+        wide = spanning_worker(sizes, "cols")
+        tall = spanning_worker(sizes, "rows")
+        if wide and not tall and sizes[wide]["cols"] >= full["cols"] * .9:
+            return wide, "right"
+        if tall and not wide and sizes[tall]["rows"] >= full["rows"] * .9:
+            return tall, "down"
+
+
+def split_worker_tab(tab, main):
     addresses = tab_terminals(tab)
     if len(addresses) == 1:
         return addresses[0], "right"
-    if len(addresses) == 2:
-        operate("pane.go", direction="right")
-        adjacent = command("herdr-app", "status")["focused_pane"] == tab["terminals"][1]["pane"]
-        return addresses[0], "down" if adjacent else "right"
-    # Selecting a tab can expose old PTY sizes before the redraw. Wait for
-    # the spanning pane instead of assuming the gap is in the last column.
+    full = command("hc", "get", main, "--json")
+    previous = None
     for _ in range(20):
         sizes = {address: command("hc", "get", address, "--json") for address in addresses}
-        wide = spanning_worker(sizes, "cols")
-        tall = spanning_worker(sizes, "rows")
-        if wide and not tall:
-            return wide, "right"
-        if tall and not wide:
-            return tall, "down"
+        split = worker_split(sizes, full)
+        if split and split == previous:
+            return split
+        previous = split
         time.sleep(.1)
     raise ValueError(f"无法确认 {tab['name']} 的空余分格。请检查布局后重试 place。")
 
@@ -218,7 +233,7 @@ def place_worker(main, address, *, migrating=False):
             wait_for_placement(address, placed=False)
         if target:
             focus_terminal(target, tab_terminals(target)[0])
-            anchor, direction = split_worker_tab(target)
+            anchor, direction = split_worker_tab(target, main)
             focus_terminal(target, anchor)
         else:
             if tabs:
@@ -430,6 +445,8 @@ def dispatch(db, a):
             raise ValueError("配置派发使用保存的启动命令。")
         profile = dict(profile_row)
         a.worker = profile["id"]
+    elif db.execute("select 1 from profiles where id=?", (a.worker,)).fetchone():
+        raise ValueError("已有角色必须使用 --profile 派发。")
     if a.keep_launch and not (profile and a.resume):
         raise ValueError("--keep-launch 仅用于续派已有配置的终端。")
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,29}", a.worker):
@@ -447,6 +464,8 @@ def dispatch(db, a):
             if not previous:
                 raise ValueError("此终端没有该角色的启动快照，请按配置新开会话。")
             original = json.loads(previous["snapshot"])
+            if any(original.get(k) != profile[k] for k in ("name", "duty")):
+                raise ValueError("角色名称或职责已变更，请核对任务范围后按新配置新开会话。")
             changed = (original["agent"] != profile["agent"] or launch_args(original["launch"]) != argv)
             if changed and not a.keep_launch:
                 raise ValueError("启动配置已变更。用新配置新开会话，或以 --keep-launch 明确沿用原终端的启动配置。")
