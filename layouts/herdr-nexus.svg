@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270" viewBox="0 0 480 270">
+<defs>
+<linearGradient id="wash"><stop stop-color="#153745"/><stop offset="1" stop-color="#0e141b"/></linearGradient>
+<g id="item"><rect width="72" height="14" rx="4" fill="#153745"/><rect y="3" width="2" height="8" fill="#65e2f5"/><rect x="6" y="4" width="6" height="6" rx="2" fill="#44b6bf"/><path d="M17 7h30" stroke="#d2e5ef" stroke-width="2"/></g>
+<g id="batch"><rect width="83" height="38" rx="4" fill="#191e24" stroke="#2a3943"/><path d="M7 10h50M7 20h30M7 29h18" stroke="#8da3b9" stroke-width="2"/><circle cx="71" cy="20" r="3" fill="#62e4b1"/></g>
+</defs>
+<rect width="480" height="270" rx="9" fill="#0e141b"/>
+<path d="M83 0v270M0 248h480" stroke="#243643"/>
+<g fill="#879fb2"><circle cx="10" cy="10" r="2"/><circle cx="17" cy="10" r="2"/><circle cx="24" cy="10" r="2"/></g>
+<path d="M37 15V6l10 9V6" stroke="#65e2f5" stroke-width="2" fill="none"/>
+<path d="M0 22h82v17H0zM0 130h82v17H0zM380 22h100v24H380z" fill="url(#wash)"/>
+<path d="M7 31h30M7 139h30M388 34h23M388 55h83" stroke="#65e2f5" stroke-width="2"/>
+<use href="#item" x="5" y="44"/><use href="#item" x="5" y="157"/>
+<use href="#batch" x="388" y="66"/><use href="#batch" x="388" y="111"/>
+<rect x="91" y="5" width="62" height="14" rx="4" fill="#153745"/>
+<path d="M96 18h52" stroke="#65e2f5"/>
+<rect x="90" y="24" width="284" height="217" rx="5" fill="#181a1e" stroke="#46bdd2"/>
+<rect x="91" y="25" width="282" height="14" rx="4" fill="url(#wash)"/>
+<path d="M99 12h28M99 32h35M101 53h37m6 0h72M101 62h110m6 0h36M101 71h53M101 94h65m5 0h46" stroke="#acbfce" stroke-width="2"/>
+<path d="M101 110l4 4-4 4m8-1h6" stroke="#65e2f5" stroke-width="2" fill="none"/>
+</svg>
