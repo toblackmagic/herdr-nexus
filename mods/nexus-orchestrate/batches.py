@@ -356,14 +356,31 @@ def check_recipient(terminal, row, batch):
         raise ValueError("前台程序与原 worker 不符或无法确认，请核对终端后新开批次。")
 
 
+def migrate_batch_states(db):
+    """Upgrade pre-English ledgers once, before any state-dependent operation."""
+    if db.execute("pragma user_version").fetchone()[0] >= 1:
+        return
+    legacy = {
+        "派发中": "dispatching", "已派发": "dispatched", "待验收": "awaiting_review",
+        "已通过": "approved", "待答复": "needs_input", "需返修": "needs_revision",
+        "受阻": "blocked", "派发异常": "dispatch_failed", "已接续": "superseded",
+    }
+    db.execute("begin immediate")
+    if db.execute("pragma user_version").fetchone()[0] == 0:
+        db.executemany("update batches set state=? where state=?",
+                       [(new, old) for old, new in legacy.items()])
+        db.execute("pragma user_version = 1")
+    db.commit()
+
+
 def timeline(rows):
     """Rows are newest first. Only a delivered batch supersedes earlier work."""
     seen = set()
     for row in rows:
         terminal = (row["space"], row["main"], row["address"])
-        historical = row["state"] == "已接续" or terminal in seen
+        historical = row["state"] == "superseded" or terminal in seen
         yield {**row, "historical": historical}
-        if row["address"] and row["state"] not in {"派发中", "派发异常"}:
+        if row["address"] and row["state"] not in {"dispatching", "dispatch_failed"}:
             seen.add(terminal)
 
 
@@ -450,7 +467,7 @@ def dispatch(db, a):
                                  order by rowid desc limit 1""", (a.main, a.resume)).fetchone()
         if not previous or previous["worker"] != a.worker or Path(previous["cwd"]).resolve() != Path(a.cwd).resolve():
             raise ValueError("此终端不属于该角色或项目。")
-        if previous["state"] not in {"待答复", "受阻", "已通过", "需返修", "派发异常"}:
+        if previous["state"] not in {"needs_input", "blocked", "approved", "needs_revision", "dispatch_failed"}:
             raise ValueError("上一批尚未交付或验收，请先核对台账。")
         terminal = command("hc", "get", a.resume, "--json")
         check_recipient(terminal, previous, previous["batch"])
@@ -459,7 +476,7 @@ def dispatch(db, a):
     title = next((s.lstrip("# ").strip() for s in brief.splitlines() if s.startswith("# ")), task.stem)
     cursor = db.execute("""insert into batches(main,worker,batch,task,cwd,title,state,created_at,program,snapshot,
                            space,address,start_argv,launch_pid) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                        (*key, str(task), a.cwd, title, "派发中", int(time.time()), program or (previous["program"] if previous else None),
+                        (*key, str(task), a.cwd, title, "dispatching", int(time.time()), program or (previous["program"] if previous else None),
                          snapshot, space, a.resume, start_argv, pid))
     rowid = cursor.lastrowid
     db.commit()
@@ -507,8 +524,8 @@ def dispatch(db, a):
                 send_envelope(address, row)
         set_dispatched(db, rowid)
     except Exception as exc:
-        db.execute("""update batches set address=coalesce(address,?), state='派发异常', note=?, unsent=?
-                      where rowid=? and state='派发中'""", (address, str(exc), int(unsent), rowid))
+        db.execute("""update batches set address=coalesce(address,?), state='dispatch_failed', note=?, unsent=?
+                      where rowid=? and state='dispatching'""", (address, str(exc), int(unsent), rowid))
         db.commit()
         raise
     if not placed:
@@ -518,10 +535,10 @@ def dispatch(db, a):
             status = command("hc", "get", address, "--json")
             if status.get("state") == "finished" and status.get("exit_code") not in (None, 0):
                 reason = f"{address} 启动后退出（{status['exit_code']}），请用 hc read {address} 查看程序输出。"
-                db.execute("update batches set state='派发异常', note=? where rowid=? and state='已派发'", (reason, rowid))
+                db.execute("update batches set state='dispatch_failed', note=? where rowid=? and state='dispatched'", (reason, rowid))
                 db.commit()
                 raise ValueError(reason) from exc
-            db.execute("update batches set note=? where rowid=? and state='已派发'",
+            db.execute("update batches set note=? where rowid=? and state='dispatched'",
                        (f"已派发，窗格放置待核实：{exc}", rowid))
             db.commit()
     print(address)
@@ -529,12 +546,12 @@ def dispatch(db, a):
 
 def set_dispatched(db, rowid):
     # A verified reply may have arrived while the sender was still returning.
-    db.execute("update batches set state='已派发', unsent=0, note=null where rowid=? and state='派发中'", (rowid,))
+    db.execute("update batches set state='dispatched', unsent=0, note=null where rowid=? and state='dispatching'", (rowid,))
     db.commit()
 
 
 def deliver(db, row):
-    if row["state"] != "派发异常" or not row["unsent"]:
+    if row["state"] != "dispatch_failed" or not row["unsent"]:
         raise ValueError("仅可补投明确未送达的首条任务；请先核对当前回合和报告。")
     main, address, batch = row["main"], row["address"], row["batch"]
     space, tab = main_location(topology(), main)
@@ -550,12 +567,12 @@ def deliver(db, row):
     if status not in (None, "idle", "done"):
         raise ValueError(f"{address} 尚未就绪：{status}")
     # The caller holds BEGIN IMMEDIATE and has already selected the latest row.
-    db.execute("update batches set state='派发中', unsent=0 where rowid=?", (row["rowid"],))
+    db.execute("update batches set state='dispatching', unsent=0 where rowid=?", (row["rowid"],))
     db.commit()
     try:
         send_envelope(address, row)
     except Exception as exc:
-        db.execute("update batches set state='派发异常', note=? where rowid=? and state='派发中'",
+        db.execute("update batches set state='dispatch_failed', note=? where rowid=? and state='dispatching'",
                    (str(exc), row["rowid"]))
         db.commit()
         raise
@@ -635,6 +652,7 @@ def main():
                 db.execute(f"alter table batches add column {name} {fields[name]}")
             db.commit()
         db.execute("create index if not exists batches_space on batches(space)")
+        migrate_batch_states(db)
         if a.action == "register":
             register(db, a.main)
         elif a.action == "migrate-history":
@@ -679,11 +697,11 @@ def main():
                              key[:2]).fetchone()
             if not row and a.action == "reply" and db.execute(
                     """select 1 from batches where main=? and batch=? and address is null
-                       and state in ('派发中','派发异常')""", (a.main, a.batch)).fetchone():
+                       and state in ('dispatching','dispatch_failed')""", (a.main, a.batch)).fetchone():
                 # A fresh argv launch can receive its task before we persist its address.
                 terminal = command("hc", "get", a.address, "--json")
                 row = db.execute("""select rowid,* from batches where main=? and worker=? and batch=?
-                                    and address is null and state in ('派发中','派发异常')""",
+                                    and address is null and state in ('dispatching','dispatch_failed')""",
                                  (a.main, terminal["labels"].get("worker"), a.batch)).fetchone()
                 if row:
                     check_owner(terminal, row, a.batch)
@@ -695,15 +713,15 @@ def main():
                 deliver(db, row)
                 return
             if a.action == "review":
-                if row["state"] != "待验收" or not a.text.strip():
+                if row["state"] != "awaiting_review" or not a.text.strip():
                     raise ValueError("Expected a delivered batch and review conclusion")
-                state = "已通过" if a.decision == "pass" else "需返修"
+                state = "approved" if a.decision == "pass" else "needs_revision"
                 field = "note"
             else:
                 marker = re.fullmatch(r"\[WORKER_(COMPLETE|QUESTION|BLOCKED)\] batch=(\S+) (.+)", a.text)
-                if not marker or marker[2] != a.batch or row["state"] not in {"已派发", "派发异常", "派发中"}:
+                if not marker or marker[2] != a.batch or row["state"] not in {"dispatched", "dispatch_failed", "dispatching"}:
                     raise ValueError("Invalid sentinel or batch state")
-                if row["state"] == "派发中" and row["address"]:
+                if row["state"] == "dispatching" and row["address"]:
                     check_owner(command("hc", "get", a.address, "--json"), row, a.batch)
                 if marker[1] == "COMPLETE" and not re.fullmatch(r"report=/\S.*", marker[3]):
                     raise ValueError("Expected absolute report path")
@@ -711,7 +729,7 @@ def main():
                     report = Path(marker[3][len("report="):])
                     if not report.is_file() or not report.stat().st_size:
                         raise ValueError("报告须为本机存在且非空的文件。")
-                state = {"COMPLETE":"待验收", "QUESTION":"待答复", "BLOCKED":"受阻"}[marker[1]]
+                state = {"COMPLETE":"awaiting_review", "QUESTION":"needs_input", "BLOCKED":"blocked"}[marker[1]]
                 field = "delivery"
             db.execute(f"update batches set state=?, {field}=?, unsent=0 where rowid=?", (state, a.text, row["rowid"]))
 

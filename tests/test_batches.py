@@ -111,13 +111,51 @@ class BatchTest(unittest.TestCase):
     def row(self, batch):
         return next(row for row in json.loads(self.cli("list")) if row["batch"] == batch)
 
+    def test_chinese_profile_survives_dispatch_and_later_edits(self):
+        fields = ("--id", self.profile, "--agent", "codex", "--launch", "codex --no-daemon")
+        self.cli("save-profile", *fields, "--version", "1", "--name", "后端开发",
+                 "--duty", "核对接口与测试")
+        profile, = json.loads(self.cli("profiles"))
+        self.assertEqual((profile["name"], profile["duty"]), ("后端开发", "核对接口与测试"))
+        self.dispatch("01-api")
+        self.assertIn("worker=后端开发", self.terminal["argv"][-1])
+        self.cli("save-profile", *fields, "--version", "2", "--name", "接口评审",
+                 "--duty", "只读检查")
+        self.reply("01-api")
+        self.cli("review", self.address, "01-api", "pass", "已核对报告")
+        row, = json.loads(self.cli("list", "--space", self.space["id"]))
+        self.assertEqual(json.loads(row["snapshot"]), profile)
+        self.assertEqual((row["state"], row["note"]), ("approved", "已核对报告"))
+
+    def test_legacy_state_migration_preserves_text_and_history(self):
+        before = ["派发中", "已派发", "待验收", "已通过", "待答复", "需返修", "受阻", "派发异常",
+                  "已接续", "approved", "custom"]
+        after = ["dispatching", "dispatched", "awaiting_review", "approved", "needs_input",
+                 "needs_revision", "blocked", "dispatch_failed", "superseded", "approved", "custom"]
+        with closing(sqlite3.connect(batches.DB)) as db, db:
+            db.execute("pragma user_version = 0")
+            db.executemany("""insert into batches(main,worker,batch,state,note,address,space)
+                              values(?,?,?,?,?,?,?)""",
+                           [(self.main, self.profile, str(i), state, state, f"t{i}", "space")
+                            for i, state in enumerate(before)])
+        rows = json.loads(self.cli("list", "--space", "space"))[::-1]
+        self.assertEqual([r["state"] for r in rows], after)
+        self.assertEqual([r["note"] for r in rows], before)
+        self.assertTrue(rows[8]["historical"])
+        self.assertEqual(json.loads(self.cli("list"))[::-1], rows)
+        self.cli("review", "t2", "2", "pass", "已核对")
+        with closing(sqlite3.connect(batches.DB)) as db:
+            self.assertEqual(db.execute("pragma user_version").fetchone()[0], 1)
+            after[2] = "approved"
+            self.assertEqual([r[0] for r in db.execute("select state from batches order by rowid")], after)
+
     def test_delivered_resume_survives_interruption_and_late_sender(self):
         self.dispatch("01")
         self.reply("01", "QUESTION")
         self.send_error = KeyboardInterrupt()
         with self.assertRaises(KeyboardInterrupt):
             self.dispatch("02", "--resume", self.address)
-        self.assertEqual(self.row("02")["state"], "派发中")
+        self.assertEqual(self.row("02")["state"], "dispatching")
 
         self.terminal["labels"]["batch"] = "01"
         with self.assertRaises(ValueError):
@@ -135,9 +173,9 @@ class BatchTest(unittest.TestCase):
             db.row_factory = sqlite3.Row
             rowid = db.execute("select rowid from batches where batch='02'").fetchone()[0]
             batches.set_dispatched(db, rowid)
-        self.assertEqual(self.row("01")["state"], "待答复")
+        self.assertEqual(self.row("01")["state"], "needs_input")
         self.assertTrue(self.row("01")["historical"])
-        self.assertEqual(self.row("02")["state"], "已通过")
+        self.assertEqual(self.row("02")["state"], "approved")
         self.assertEqual(len(self.sends), 1)
 
         self.send_error = None
@@ -169,11 +207,11 @@ class BatchTest(unittest.TestCase):
         self.assertFalse(self.row("02")["historical"])
 
     def test_history_is_scoped_to_terminal_and_owner(self):
-        row = dict(space="s", main="t1", address="t2", state="已派发")
+        row = dict(space="s", main="t1", address="t2", state="dispatched")
         rows = [{**row, **change} for change in (
             {}, {"address": "t3"}, {"main": "t4"}, {"space": "other"},
-            {"address": None}, {"address": None}, {"state": "已通过"},
-            {"address": "t5", "state": "已接续"},
+            {"address": None}, {"address": None}, {"state": "approved"},
+            {"address": "t5", "state": "superseded"},
         )]
         self.assertEqual([r["historical"] for r in batches.timeline(rows)],
                          [False] * 6 + [True, True])
@@ -194,14 +232,14 @@ class BatchTest(unittest.TestCase):
         self.report.write_text("Recovered")
         self.reply("01")
         self.assertEqual(self.row("01")["address"], self.address)
-        self.assertEqual(self.row("01")["state"], "待验收")
+        self.assertEqual(self.row("01")["state"], "awaiting_review")
 
     def test_negative_receipt_records_reason_and_delivers_once(self):
         self.launch_receipt = {"first_message": {"sent": False, "reason": "not ready"}}
         with self.assertRaisesRegex(ValueError, "not ready"):
             self.dispatch("01")
         row = self.row("01")
-        self.assertEqual((row["address"], row["state"], row["unsent"]), (self.address, "派发异常", 1))
+        self.assertEqual((row["address"], row["state"], row["unsent"]), (self.address, "dispatch_failed", 1))
         self.assertIn("not ready", row["note"])
         self.assertFalse(self.sends)
 
@@ -228,7 +266,7 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(self.sends, [batches.task_envelope(row)])
         self.assertIn(f"Read {self.task} by itself first.", self.sends[0])
         self.assertIn("read/write scope before any workspace inspection", self.sends[0])
-        self.assertEqual(self.row("01")["state"], "已派发")
+        self.assertEqual(self.row("01")["state"], "dispatched")
 
     def test_missing_osc_and_uncertain_redelivery(self):
         self.wait_status = {"reason": "timeout", "status": None}
@@ -246,7 +284,7 @@ class BatchTest(unittest.TestCase):
                     self.cli("deliver", self.address, batch)
                 self.assertEqual(len(self.sends), count + 1)
                 self.reply(batch)
-                self.assertEqual(self.row(batch)["state"], "待验收")
+                self.assertEqual(self.row(batch)["state"], "awaiting_review")
 
     def test_resume_rejects_target_drift_before_relabelling(self):
         self.dispatch("01")
@@ -284,7 +322,7 @@ class BatchTest(unittest.TestCase):
         with patch.object(batches, "command", change_after_label), self.assertRaisesRegex(ValueError, "前台程序"):
             self.dispatch("02", "--resume", self.address)
         self.assertFalse(self.sends)
-        self.assertEqual(self.row("02")["state"], "派发异常")
+        self.assertEqual(self.row("02")["state"], "dispatch_failed")
 
     def test_legacy_profile_resumes_without_new_columns(self):
         self.dispatch("01")
@@ -293,7 +331,7 @@ class BatchTest(unittest.TestCase):
             db.execute("update batches set start_argv=null, launch_pid=null")
         self.terminal["foreground"]["argv"] = ["/absolute/bin/codex", "--no-daemon"]
         self.dispatch("02", "--resume", self.address)
-        self.assertEqual(self.row("02")["state"], "已派发")
+        self.assertEqual(self.row("02")["state"], "dispatched")
 
     def test_node_process_titles_and_python_entry_point(self):
         self.dispatch("01")
@@ -327,7 +365,7 @@ class BatchTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Stale or unknown"):
             self.cli("review", self.address, "01", "pass", "verified", main=new_main)
         self.cli("review", self.address, "01", "pass", "verified", main=record["main"])
-        self.assertEqual(self.row("01")["state"], "已通过")
+        self.assertEqual(self.row("01")["state"], "approved")
         self.dispatch("02", main=new_main)
         self.assertEqual(self.terminal["parent"], new_main)
 

@@ -14,17 +14,17 @@ function palette() {
   return { accent, tint, edge: dark ? "#285565" : "#96cbd6" };
 }
 
-// Keep the ledger's state values stable across existing and new installations.
+// The helper migrates legacy keys before returning the timeline.
 const states = {
-  "派发中": {label: "Dispatching", tone: "muted"},
-  "已派发": {label: "Dispatched", tone: "ansi4"},
-  "待验收": {label: "Awaiting review", tone: "ansi6"},
-  "已通过": {label: "Approved", tone: "ansi2", heading: "Review decision"},
-  "待答复": {label: "Needs input", tone: "ansi3", heading: "Question"},
-  "需返修": {label: "Needs revision", tone: "ansi3", heading: "Requested changes"},
-  "受阻": {label: "Blocked", tone: "ansi1", heading: "Blocker"},
-  "派发异常": {label: "Dispatch failed", tone: "ansi1", heading: "Dispatch error"},
-  "已接续": {label: "Superseded", tone: "muted"},
+  "dispatching": {label: "Dispatching", tone: "muted"},
+  "dispatched": {label: "Dispatched", tone: "ansi4"},
+  "awaiting_review": {label: "Awaiting review", tone: "ansi6"},
+  "approved": {label: "Approved", tone: "ansi2", heading: "Review decision"},
+  "needs_input": {label: "Needs input", tone: "ansi3", heading: "Question"},
+  "needs_revision": {label: "Needs revision", tone: "ansi3", heading: "Requested changes"},
+  "blocked": {label: "Blocked", tone: "ansi1", heading: "Blocker"},
+  "dispatch_failed": {label: "Dispatch failed", tone: "ansi1", heading: "Dispatch error"},
+  "superseded": {label: "Superseded", tone: "muted"},
 };
 const stateLabel = row => states[row.state]?.label ?? "Unknown";
 
@@ -32,7 +32,7 @@ const key = r => JSON.stringify([r.main, r.worker, r.batch]);
 
 // Only these notes are written by the helper. Keep reviews and Worker messages verbatim.
 function dispatchNote({state, note}) {
-  if (!note || (state !== "已派发" && state !== "派发异常")) return note;
+  if (!note || (state !== "dispatched" && state !== "dispatch_failed")) return note;
   return note
     .replace(/^已派发，窗格放置待核实：/, "Task sent. Check the pane placement. ")
     .replace(/终端 (\S+) 的放置尚未确认。/, "Could not confirm placement of $1.")
@@ -66,7 +66,7 @@ function groupRows(rows, live) {
   for (const row of rows) {
     if (row.historical) history.push(row);
     else if (row.address && live.has(row.address)) current.push(row);
-    else if (row.state === "已通过") history.push(row);
+    else if (row.state === "approved") history.push(row);
     else unresolved.push(row);
   }
   return {current, unresolved, history};
@@ -205,7 +205,7 @@ export default class Batches extends View {
 
   running(row) {
     const terminal = this.live.get(row.address);
-    return (row.state === "已派发" || row.state === "派发中")
+    return (row.state === "dispatched" || row.state === "dispatching")
       && terminal?.status === "working" && terminal.labels?.batch === row.batch
       && terminal.labels.worker === row.worker;
   }
@@ -220,7 +220,7 @@ export default class Batches extends View {
 
   overview(t) {
     const total = this.current.length;
-    const passed = this.current.filter(r => r.state === "已通过").length;
+    const passed = this.current.filter(r => r.state === "approved").length;
     const rail = h_flex().gap(2).h(5);
     const recent = this.current.slice(0, 24);
     for (const r of recent) rail.child(div().flex_1().h(5).rounded(1).bg(this.tone(r,t))

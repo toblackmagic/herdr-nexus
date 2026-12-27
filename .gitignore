@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+/.agents/skills/
 /dist/
 *.sqlite3*
 *.lock
