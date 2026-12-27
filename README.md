@@ -10,13 +10,13 @@ English · [简体中文](README.zh-CN.md)
 
 Imagine a release review. One Worker checks the API contract, another reviews navigation, and a third tests the first launch. They can use different agents, or the same agent with different model settings.
 
-1. **Define the roles.** Open the right panel using the icon beside `+`. Click the gear to create reusable Worker profiles. Each stores a name, responsibilities, an installed agent, and its launch command.
+1. **Define the roles.** Open **Task Batches** using the icon beside `+`. Click the **Configure Workers** gear to create reusable Worker profiles. Each stores a name, responsibilities, an installed agent, and its launch command.
 2. **Ask the lead agent to coordinate.** The [Nexus skill](skills/herdr-nexus/SKILL.md) explains how to choose profiles, write scoped task briefs, dispatch work, and check the results. The lead stays in `master`. Workers open in `workers-01` and subsequent tabs, up to four terminals per tab.
 3. **Review each batch.** Open a brief or report, jump to the live terminal, or ask the lead to request a revision. A follow-up gets a new batch number, so the earlier report and review remain visible.
 
 ![Three reusable Worker profiles in the settings dialog](docs/workers.png)
 
-The screenshots use local demo processes. A fresh installation starts with an empty profile list. The Worker dialog, batch panel, and skill instructions are currently in Chinese.
+The screenshots use local demo processes. A fresh installation starts with an empty profile list. The panel, profile editor, and skill instructions are in English. Worker names, responsibilities, commands, and reports appear as entered.
 
 ## Install
 

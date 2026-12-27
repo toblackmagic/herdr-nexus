@@ -26,8 +26,8 @@ herdr-app do layout.switch --name herdr-nexus
 
 ## 第一次使用
 
-1. 点击右上角 `+` 后面的右栏图标。任务批次面板首次默认收起，之后遵循 Herdr 保存的展开状态和宽度。
-2. 点击「任务批次」右侧的齿轮，为本机已安装的 Agent 添加角色名称、职责和启动命令。一个 Agent 可对应多个角色。启动命令按参数拆分，使用可执行文件或其绝对路径。
+1. 点击右上角 `+` 后面的右栏图标。`Task Batches` 面板首次默认收起，之后遵循 Herdr 保存的展开状态和宽度。
+2. 点击面板右侧的齿轮打开 `Configure Workers`，为本机已安装的 Agent 添加角色名称、职责和启动命令。一个 Agent 可对应多个角色。启动命令按参数拆分，使用可执行文件或其绝对路径。
 3. 在本地 Space 中打开一个独占标签页的主会话。若使用 Codex，按本机 `hc --skill` 的指引启动。把下面的提示交给主会话，按项目需要调整工作范围。
 
 > 阅读 ~/.config/herdr-app/herdr-nexus/SKILL.md，列出当前 Space 的批次和本机 Worker 配置。先不要启动 Worker。
@@ -36,7 +36,7 @@ herdr-app do layout.switch --name herdr-nexus
 
 > 用 Herdr Nexus 派发一个只读审查批次，检查这个项目的安装说明。Worker 只写独立报告，不修改项目文件。收回报告后核对结果并登记验收结论。
 
-主会话执行派发、登记回执和验收。右栏负责查看进度、打开任务单或报告、跳转到终端。齿轮负责管理 Worker 配置。详见 [编排说明](skills/herdr-nexus/SKILL.md)。
+主会话执行派发、登记回执和验收。右栏负责查看进度、打开任务单或报告、跳转到终端。齿轮负责管理 Worker 配置。详见 [英文编排说明](skills/herdr-nexus/SKILL.md)。
 
 ![Worker 配置窗口](docs/workers.png)
 

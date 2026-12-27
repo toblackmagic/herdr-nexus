@@ -14,11 +14,51 @@ function palette() {
   return { accent, tint, edge: dark ? "#285565" : "#96cbd6" };
 }
 
-const stateTone = {
-  "派发中": "muted", "已派发": "ansi4", "待验收": "ansi6", "已通过": "ansi2",
-  "待答复": "ansi3", "需返修": "ansi3", "受阻": "ansi1", "派发异常": "ansi1",
+// Keep the ledger's state values stable across existing and new installations.
+const states = {
+  "派发中": {label: "Dispatching", tone: "muted"},
+  "已派发": {label: "Dispatched", tone: "ansi4"},
+  "待验收": {label: "Awaiting review", tone: "ansi6"},
+  "已通过": {label: "Approved", tone: "ansi2", heading: "Review decision"},
+  "待答复": {label: "Needs input", tone: "ansi3", heading: "Question"},
+  "需返修": {label: "Needs revision", tone: "ansi3", heading: "Requested changes"},
+  "受阻": {label: "Blocked", tone: "ansi1", heading: "Blocker"},
+  "派发异常": {label: "Dispatch failed", tone: "ansi1", heading: "Dispatch error"},
+  "已接续": {label: "Superseded", tone: "muted"},
 };
+const stateLabel = row => states[row.state]?.label ?? "Unknown";
+
 const key = r => JSON.stringify([r.main, r.worker, r.batch]);
+
+// Only these notes are written by the helper. Keep reviews and Worker messages verbatim.
+function dispatchNote({state, note}) {
+  if (!note || (state !== "已派发" && state !== "派发异常")) return note;
+  return note
+    .replace(/^已派发，窗格放置待核实：/, "Task sent. Check the pane placement. ")
+    .replace(/终端 (\S+) 的放置尚未确认。/, "Could not confirm placement of $1.")
+    .replace(/终端 (\S+) 的移出尚未确认。/, "Could not confirm removal of $1.")
+    .replace(/无法确认 (\S+) 的空余分格。请检查布局后重试 place。/, "Check for space on $1 and retry place.")
+    .replace(/无法唯一定位终端 (\S+) 的窗格。/, "Could not identify a single pane for $1.")
+    .replace(/找不到主终端 (\S+) 的窗格。请核对当前会话，再显式传入 --main 终端地址。/, "Check the lead pane for $1 and pass its address with --main.")
+    .replace(/(\S+) 不是该主会话的在运行 worker。/, "$1 is not an active Worker of this lead.")
+    .replace(/worker (\S+) 已在另一个 Space 中，请核对归属。/, "Worker $1 belongs to another Space.")
+    .replace(/worker (\S+) 的放置位置发生变化，请核对其实际页签。/, "Worker $1 moved. Check its tab.")
+    .replace(/worker (\S+) 的新页签尚未确认。/, "Could not confirm the new tab for Worker $1.")
+    .replace("当前主会话需要独占 master 页签。请核对布局后重新 register。", "Give the lead its own master tab and register it again.")
+    .replace("无法读取本机 core 的程序搜索路径。", "Could not read the local core's executable search path.")
+    .replace("启动回执中断，请先按父终端及批次标签核对实际终端。", "Launch confirmation was interrupted. Check the parent and batch labels.")
+    .replace(/(\S+) 首条消息未送达：/, "The first message did not reach $1. ")
+    .replace("core 未提供原因", "The core did not provide a reason.")
+    .replace(/(\S+) 首条任务尚未发送，请检查就绪界面：/, "The first task is unsent. Check whether $1 is ready. ")
+    .replace(/(\S+) 启动后退出（(-?\d+)），请用 hc read \1 查看程序输出。/, "$1 exited with code $2. Run hc read $1 to see the output.")
+    .replace("终端的父项、角色、批次标签或启动目录与记录不符。", "The parent, role, batch, or directory differs from the recorded Worker.")
+    .replace("原 worker 已退出或被替换，请按原配置新开终端。", "The Worker exited or was replaced. Start a new terminal with its profile.")
+    .replace("worker 前台工作目录已离开本批项目。", "The Worker is outside the project directory.")
+    .replace("无法核对 worker 启动命令。", "Could not verify the Worker launch command.")
+    .replace("worker 模板与原启动记录不符。", "The Worker template has changed.")
+    .replace("worker 启动命令与原记录不符。", "The Worker launch command has changed.")
+    .replace("前台程序与原 worker 不符或无法确认，请核对终端后新开批次。", "Could not verify the foreground program. Check the terminal and start a new batch.");
+}
 
 // Keep outstanding work visible even after a terminal disappears.
 function groupRows(rows, live) {
@@ -80,8 +120,8 @@ export default class Batches extends View {
   }
 
   header(t, c) {
-    const { title = "批次", header } = props() ?? {};
-    const label = "配置 Worker";
+    const { title = "Task Batches", header } = props() ?? {};
+    const label = "Configure Workers";
     const configure = () => openOverlay({ mod: "nexus-dispatch", kind: "dialog", width: 540, height: 530 });
     if (header !== "nexus") {
       return h_flex().p(11).flex_none().items_center().relative()
@@ -115,14 +155,14 @@ export default class Batches extends View {
     if (this.document?.label === label && this.document.path === path) {
       this.document = null;
     } else {
-      const doc = {label, path, text: "正在读取…"};
+      const doc = {label, path, text: "Loading…"};
       this.document = doc;
       cx.spawn(async cx => {
         try {
           const content = await readTextFile(path);
-          doc.text = content === null ? "文件已移动或删除。" : content || "文件为空。";
+          doc.text = content === null ? "This file has moved or been deleted." : content || "This file is empty.";
         } catch {
-          doc.text = "读取失败，请检查文件路径和读取权限。";
+          doc.text = "Could not read this file. Check the path and file permissions.";
         }
         if (this.document === doc) cx.notify();
       });
@@ -133,29 +173,27 @@ export default class Batches extends View {
   detail(body, row, live, t) {
     const report = row.delivery?.match(/^\[WORKER_COMPLETE\] batch=\S+ report=(.+)$/)?.[1];
     const message = row.delivery?.match(/^\[WORKER_(?:QUESTION|BLOCKED)\] batch=\S+ (.+)$/)?.[1];
-    const headings = {"已通过":"验收结论", "需返修":"返修要求", "待答复":"待确认的问题",
-      "受阻":"阻塞原因", "派发异常":"派发失败原因"};
-    const summary = message || row.note;
-    body.child(this.button("‹ 全部批次", "back", (_,cx) => this.select(null, cx)))
+    const summary = message || dispatchNote(row);
+    body.child(this.button("‹ All batches", "back", (_,cx) => this.select(null, cx)))
       .child(div().font_semibold().text_size(15).child(row.title))
       .child(this.metadata(row, live, t));
     if (summary) body.child(v_flex().py(8).gap(5)
       .child(div().text_size(11).font_semibold().text_color(this.tone(row,t))
-        .child(headings[row.state] || "派发说明"))
+        .child(states[row.state]?.heading || "Dispatch details"))
       .child(div().text_size(14).child(summary)));
     if (row.profile) body.child(v_flex().gap(3)
-      .child(div().text_color(t.muted).text_size(11).child("会话启动命令"))
+      .child(div().text_color(t.muted).text_size(11).child("Launch command"))
       .child(row.profile.launch));
-    for (const [label, path] of [["任务单", row.task], ["报告", report]]) {
+    for (const [label, path] of [["task brief", row.task], ["report", report]]) {
       if (!path) continue;
       const expanded = this.document?.label === label && this.document.path === path;
-      body.child(this.button((expanded ? "收起" : "查看") + label, "source-" + label,
+      body.child(this.button((expanded ? "Hide " : "View ") + label, "source-" + label,
         (_, cx) => this.toggleDocument(label, path, cx)));
       if (expanded) body.child(v_flex().gap(6).p(8).bg(t.raised)
         .child(div().text_size(10).text_color(t.muted).child(path))
         .child(this.document.text));
     }
-    if (!row.historical && row.address && live.has(row.address)) body.child(this.button("跳到终端", "jump", () =>
+    if (!row.historical && row.address && live.has(row.address)) body.child(this.button("Go to terminal", "jump", () =>
       run(panes().some(p => p.terminal === row.address) ? "pane.focus" : "terminal.peek", {terminal: row.address})));
   }
 
@@ -174,9 +212,10 @@ export default class Batches extends View {
 
   tone(row, t) {
     if (this.running(row)) return palette().accent;
-    if (!settings().dark) return t[stateTone[row.state]] || t.muted;
+    const tone = states[row.state]?.tone;
+    if (!settings().dark) return t[tone] || t.muted;
     return {ansi1:"#ff8995", ansi2:"#62e4b1", ansi3:"#ffca75", ansi4:"#89abff",
-      ansi6:"#65e2f5"}[stateTone[row.state]] || t.muted;
+      ansi6:"#65e2f5"}[tone] || t.muted;
   }
 
   overview(t) {
@@ -188,8 +227,8 @@ export default class Batches extends View {
       .when(this.running(r), el => el.loop("opacity", {from:0.35, to:1, period:1400})));
     return v_flex().gap(8).px(12).py(10).flex_none().bg(t.chrome)
       .child(h_flex().justify_between().text_size(11).text_color(t.muted)
-        .child(total > 24 ? "当前 · 最近 24 批" : "当前批次  " + total)
-        .child("已通过  " + passed + " / " + total))
+        .child(total > 24 ? "Latest 24" : "Current  " + total)
+        .child("Approved  " + passed + " / " + total))
       .child(rail);
   }
 
@@ -198,9 +237,13 @@ export default class Batches extends View {
     const icon = !p?.icon ? svg("icons/agent.svg").size(16).text_color(t.muted)
       : p.tint ? svg(p.icon).size(16).text_color(t.foreground) : image(p.icon).w(16).h(16);
     const tone = this.tone(row,t);
-    const line = h_flex().items_center().gap(7)
-      .child(div().id("icon-" + key(row)).flex_none().tooltip([p?.name, row.profile?.name || row.worker].filter(Boolean).join(" · ")).child(icon))
-      .child(div().flex_1().truncate().text_color(t.muted).text_size(11).child(row.profile?.name || row.worker));
+    const role = row.profile?.name || row.worker;
+    // A long status can wrap as a unit without squeezing out the role.
+    const line = h_flex().flex_wrap().items_center().gap(7)
+      .child(h_flex().id("role-" + key(row)).flex_1().min_w(104).items_center().gap(7)
+        .tooltip([p?.name, role].filter(Boolean).join(" · "))
+        .child(div().flex_none().child(icon))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).text_size(11).child(role)));
     const info = h_flex().items_center().justify_between().text_size(11).text_color(t.muted)
       .child(div().flex_1().truncate().child("#" + row.batch));
     if (row.created_at) {
@@ -208,10 +251,10 @@ export default class Batches extends View {
       const pad = n => String(n).padStart(2, "0");
       info.child(div().text_color(t.muted).text_size(10).child(`${d.getMonth()+1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`));
     }
-    line.child(h_flex().items_center().gap(4).px(6).py(2).rounded(4).bg(t.raised)
+    line.child(h_flex().flex_none().items_center().gap(4).px(6).py(2).rounded(4).bg(t.raised)
       .child(div().size(7).rounded(4).bg(tone)
         .when(this.running(row), el => el.loop("opacity", {from:0.3, to:1, period:1400})))
-      .child(div().text_size(11).font_semibold().text_color(tone).child(this.running(row) ? "执行中" : row.state)));
+      .child(div().text_size(11).font_semibold().text_color(tone).child(this.running(row) ? "Running" : stateLabel(row))));
     return v_flex().gap(6).child(line).child(info);
   }
 
@@ -233,14 +276,14 @@ export default class Batches extends View {
     const c = palette();
     const body = v_flex().id("batch-body").flex_1().overflow_y_scrollbar().p(10).gap(10);
     if (row) {
-      if (history.includes(row)) body.child(div().text_color(t.muted).child("历史批次 · 当时的结果"));
-      if (unresolved.includes(row)) body.child(div().text_color(t.muted).child("待核对 · 无活动终端"));
+      if (history.includes(row)) body.child(div().text_color(t.muted).child("Batch history"));
+      if (unresolved.includes(row)) body.child(div().text_color(t.muted).child("Unresolved · No live terminal"));
       this.detail(body, row, live, t);
     } else if (!this.rows.length && !this.error) {
       body.child(v_flex().items_center().py(38).gap(8)
         .child(svg("mods/nexus-orchestrate/network.svg").w(144).h(90).text_color(c.accent))
-        .child(div().font_semibold().text_size(15).child(this.pending ? "正在同步批次…" : "等待派发"))
-        .child(div().text_color(t.muted).child("派发后可在这里跟踪进度")));
+        .child(div().font_semibold().text_size(15).child(this.pending ? "Loading batches…" : "No batches yet"))
+        .child(div().text_color(t.muted).text_center().child("Dispatch a task to track it here.")));
     } else {
       const card = r => body.child(v_flex().id(key(r)).flex_none().cursor_pointer().gap(9).p(11)
         .rounded(7).bg(t.surface).border(1).border_color(t.border)
@@ -251,7 +294,7 @@ export default class Batches extends View {
       current.forEach(card);
       if (unresolved.length) {
         body.child(div().text_size(12).font_semibold().text_color(t.muted)
-          .child("待核对 · 无活动终端  " + unresolved.length));
+          .child("No live terminal  " + unresolved.length));
         unresolved.forEach(card);
       }
       if (history.length) {
@@ -259,15 +302,15 @@ export default class Batches extends View {
           .border_t(1).border_color(t.border).py(9).cursor_pointer().text_color(t.muted)
           .hover(el => el.text_color(c.accent))
           .on_click((_, cx) => { this.showHistory = !this.showHistory; cx.notify(); })
-          .child("历史批次  " + history.length).child(this.showHistory ? "收起  ▴" : "展开  ▾"));
+          .child("History  " + history.length).child(this.showHistory ? "Collapse  ▴" : "Expand  ▾"));
         if (this.showHistory) for (const r of history) {
-          body.child(h_flex().id(key(r)).flex_none().items_center().gap(6).px(6).py(6)
+          body.child(h_flex().id(key(r)).flex_none().flex_wrap().items_center().gap(6).px(6).py(6)
             .rounded(5).cursor_pointer().text_color(t.muted).hover(el => el.bg(t.hover))
             .on_click((_, cx) => this.select(r, cx))
-            .child(v_flex().flex_1().gap(3)
+            .child(v_flex().flex_1().min_w(104).gap(3)
               .child(div().truncate().child(r.title))
               .child(div().text_size(11).truncate().child((r.profile?.name || r.worker) + " · #" + r.batch)))
-            .child(div().flex_none().text_size(11).child(r.state)));
+            .child(div().flex_none().text_size(11).child(stateLabel(r))));
         }
       }
     }

@@ -24,13 +24,24 @@ function ordered(rows) {
   return rows.sort((a,b) => (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length));
 }
 
-const labels = { name: "角色名称", duty: "职责", launch: "启动命令" };
-const hints = { name: "例如：前端开发", duty: "负责哪些任务？", launch: "pi --model deepseek/deepseek-flash --thinking max" };
+const labels = { name: "Role name", duty: "Responsibilities", launch: "Launch command" };
+const hints = { name: "e.g. Frontend developer", duty: "What should this Worker handle?", launch: "pi --model deepseek/deepseek-flash --thinking max" };
 const quote = s => /^[\w./+-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'";
+
+// The original local batch helper returns these validation messages on stderr.
+const profileErrors = {
+  "请填写名称、职责、Agent 和启动命令。": "Enter a role name, responsibilities, agent, and launch command.",
+  "请填写启动命令。": "Enter a launch command.",
+  "配置已变更，请重新打开后再编辑。": "This profile has changed. Reopen it before editing.",
+  "No closing quotation": "Close the quotation marks in the launch command.",
+};
 
 async function registry(...args) {
   const out = await exec("python3", [appHome() + "/mods/nexus-orchestrate/batches.py", ...args]);
-  if (out.code) throw Error(out.stderr.trim() || "无法访问 Worker 配置。");
+  if (out.code) {
+    const error = out.stderr.trim();
+    throw Error(profileErrors[error] || error || "Could not access Worker profiles.");
+  }
   return out.stdout;
 }
 
@@ -81,7 +92,7 @@ export default class WorkerSettings extends View {
     if (this.row) args.push("--id", this.row.id, "--version", String(this.row.version));
     if (!remove) {
       if (!this.agents.some(a => a.key === this.agent)) {
-        this.error = "请选择本机可用的 Agent。";
+        this.error = "Select an agent installed on this machine.";
         cx.notify();
         return;
       }
@@ -196,13 +207,13 @@ export default class WorkerSettings extends View {
       }, this.agent === a.key));
       body.child(v_flex().gap(4).child(div().text_color(t.muted).child("Agent")).child(choices));
       if (!this.agents.length || (this.agent && !this.agents.some(a => a.key === this.agent)))
-        body.child(div().text_color(t.blocked).child("当前 Agent 不可用，请检查本机安装情况。"));
+        body.child(div().text_color(t.blocked).child("This agent is unavailable. Check that it is installed on this machine."));
       body.child(this.field("launch"));
-      if (this.row) footer.child(this.action(this.confirmRemove ? "确认删除配置" : "删除配置", "remove", cx => this.save(true,cx)));
-      footer.child(div().flex_1()).child(this.action("取消", "cancel", cx => { this.editing = false; this.error = ""; cx.notify(); }))
-        .child(this.action("保存", "save", cx => this.save(false,cx), true));
+      if (this.row) footer.child(this.action(this.confirmRemove ? "Confirm deletion" : "Delete profile", "remove", cx => this.save(true,cx)));
+      footer.child(div().flex_1()).child(this.action("Cancel", "cancel", cx => { this.editing = false; this.error = ""; cx.notify(); }))
+        .child(this.action("Save", "save", cx => this.save(false,cx), true));
     } else {
-      if (!this.rows.length) body.child(div().text_color(t.muted).child(this.busy ? "正在读取…" : "暂无 Worker 配置"));
+      if (!this.rows.length) body.child(div().text_color(t.muted).child(this.busy ? "Loading profiles…" : "No Worker profiles yet."));
       for (const [index,row] of this.rows.entries()) {
         const a = this.agents.find(agent => agent.key === row.agent);
         const mark = !a?.icon ? svg("icons/agent.svg").size(20).text_color(c.accent)
@@ -235,14 +246,15 @@ export default class WorkerSettings extends View {
             .child(div().id("cmd-"+row.id).truncate().tooltip(row.launch).text_size(11).text_color(t.muted).child("›_  " + row.launch)))
           .child(div().text_size(18).text_color(c.accent).child("›"))));
       }
-      footer.child(div().flex_1().text_color(t.muted).child(this.rows.length + " 个角色" + (this.rows.length > 1 ? "  ·  拖动左侧手柄排序" : "")))
-        .child(this.action("＋ 新增 Worker", "new", cx => this.edit(null,cx), true));
+      footer.child(div().flex_1().text_color(t.muted).child(this.rows.length + (this.rows.length === 1 ? " role" : " roles")
+        + (this.rows.length > 1 ? "  ·  Drag to reorder" : "")))
+        .child(this.action("+ Add Worker", "new", cx => this.edit(null,cx), true));
     }
     return v_flex().size_full().bg(t.popover).text_color(t.foreground).text_size(13)
       .child(h_flex().flex_none().px(16).py(13).gap(10).items_center().relative().child(headerFill(c.header)).border_b(1).border_color(c.edge)
         .child(svg("icons/agent.svg").size(22).text_color(c.accent))
-        .child(div().flex_1().text_size(17).font_semibold().child(this.editing ? (this.row ? "编辑 Worker" : "新增 Worker") : "配置 Worker"))
-        .child(this.action("关闭","close", () => closeOverlay(props().overlay))))
+        .child(div().flex_1().text_size(17).font_semibold().child(this.editing ? (this.row ? "Edit Worker" : "Add Worker") : "Configure Workers"))
+        .child(this.action("Close","close", () => closeOverlay(props().overlay))))
       .child(body).when(Boolean(this.error), el => el.child(div().px(16).text_color(t.blocked).child(this.error))).child(footer);
   }
 }

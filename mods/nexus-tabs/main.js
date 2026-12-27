@@ -173,8 +173,8 @@ export default class Tabs extends View {
         .children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
       .when(Boolean(workersPanel), el => {
-        const title = find(workersPanel, "workers")?.content?.props?.title ?? "任务批次";
-        const hint = (workersPanel.hidden ? "展开" : "收起") + title;
+        const title = find(workersPanel, "workers")?.content?.props?.title ?? "Task Batches";
+        const hint = (workersPanel.hidden ? "Show " : "Hide ") + title;
         return el.child(button("panel-workers", svg("mods/nexus-tabs/sidebar-right.svg").size(15),
           () => run("layout.toggle", { id: workersPanel.id }))
           .text_color(workersPanel.hidden ? t.muted : t.accent)

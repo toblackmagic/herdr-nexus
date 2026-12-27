@@ -127,7 +127,7 @@
                   "content": {
                     "mod": "nexus-orchestrate",
                     "props": {
-                      "title": "任务批次",
+                      "title": "Task Batches",
                       "header": "nexus"
                     }
                   }
