@@ -13,10 +13,11 @@ import sys
 import time
 import uuid
 
-APP_HOME = Path(os.environ.get("HERDR_APP_HOME", Path.home() / ".config/herdr-app"))
+APP_HOME = Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config/herdr-app").expanduser()
 DB = APP_HOME / "herdr-nexus" / "batches.sqlite3"
 MASTER_TAB = "master"
 WORKER_TAB = re.compile(r"workers-(\d{2,})")
+DISPATCH_INTERVAL = 2.0
 
 
 def command(*args, timeout=20):
@@ -65,6 +66,23 @@ def layout_lock():
     with (DB.parent / "layout.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+@contextmanager
+def dispatch_slot():
+    """Space out core requests across CLI processes sharing this ledger."""
+    with DB.with_suffix(".dispatch.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock.seek(0)
+        last = lock.read()
+        if last:
+            elapsed = time.monotonic() - float(last)
+            # Ignore a timestamp from before a reboot.
+            if 0 <= elapsed < DISPATCH_INTERVAL:
+                time.sleep(DISPATCH_INTERVAL - elapsed)
+        yield
+        lock.truncate(0)
+        lock.write(str(time.monotonic()))
 
 
 def is_live_worker(main, address):
@@ -159,7 +177,12 @@ def spanning_worker(sizes, dimension):
     largest = max(sizes, key=lambda address: sizes[address][dimension])
     others = [size[dimension] for address, size in sizes.items() if address != largest]
     extent = sizes[largest][dimension]
-    if extent > max(others) + 1 and extent >= sum(others) - 2:
+    # Allow for pane padding and the divider, but reject a parked PTY's
+    # default size or a mixture of measurements from different layouts.
+    cross = "rows" if dimension == "cols" else "cols"
+    parallel = [s[cross] for s in sizes.values()]
+    if (extent > max(others) + 1 and sum(others) - 2 <= extent <= sum(others) + max(6, sum(others) * .1)
+            and max(parallel) - min(parallel) <= 2):
         return largest
     return None
 
@@ -169,36 +192,83 @@ def worker_split(sizes, full):
     first = next(iter(sizes))
     if len(sizes) == 2:
         horizontal = all(s["cols"] < full["cols"] * .8 and
-                         s["rows"] >= full["rows"] * .9 for s in sizes.values())
+                         abs(s["rows"] - full["rows"]) <= 2 for s in sizes.values())
         vertical = all(s["rows"] < full["rows"] * .8 and
-                       s["cols"] >= full["cols"] * .9 for s in sizes.values())
+                       abs(s["cols"] - full["cols"]) <= 2 for s in sizes.values())
         if horizontal:
             return first, "down"
         if vertical:
             return first, "right"
-    else:
+    elif len(sizes) == 3:
+        # The other two panes on this very tab are a better reference than
+        # the hidden lead after a sidebar toggle.
         wide = spanning_worker(sizes, "cols")
         tall = spanning_worker(sizes, "rows")
-        if wide and not tall and sizes[wide]["cols"] >= full["cols"] * .9:
+        if wide and not tall:
             return wide, "right"
-        if tall and not wide and sizes[tall]["rows"] >= full["rows"] * .9:
+        if tall and not wide:
             return tall, "down"
 
 
-def split_worker_tab(tab, main):
-    addresses = tab_terminals(tab)
-    if len(addresses) == 1:
-        return addresses[0], "right"
-    full = command("hc", "get", main, "--json")
+def stable_sizes(addresses, valid, error):
     previous = None
     for _ in range(20):
-        sizes = {address: command("hc", "get", address, "--json") for address in addresses}
-        split = worker_split(sizes, full)
-        if split and split == previous:
-            return split
-        previous = split
+        sizes = {}
+        for address in addresses:
+            terminal = command("hc", "get", address, "--json")
+            sizes[address] = {k: terminal[k] for k in ("cols", "rows")}
+        if sizes == previous and valid(sizes):
+            return sizes
+        previous = sizes
         time.sleep(.1)
-    raise ValueError(f"无法确认 {tab['name']} 的空余分格。请检查布局后重试 place。")
+    raise ValueError(error)
+
+
+def master_size(master, main):
+    def measure():
+        return stable_sizes([main], lambda sizes: min(sizes[main].values()) > 0,
+                            "无法确认主窗格尺寸，请检查布局后重试 place。")[main]
+
+    focus_terminal(master, main)
+    size = measure()
+    if len(master["terminals"]) == 1:
+        return size
+    # During register the old master may still be split with its children.
+    # Measure both zoom positions and leave the original one in place.
+    pane = next(p["pane"] for p in master["terminals"] if p.get("terminal") == main)
+    operate("pane.zoom", pane=pane)
+    try:
+        other = measure()
+        return {k: max(size[k], other[k]) for k in size}
+    finally:
+        operate("pane.zoom", pane=pane)
+
+
+def grid_ready(sizes, full):
+    if len(sizes) in (2, 3):
+        return worker_split(sizes, full) is not None
+    if len(sizes) not in (1, 4):
+        return False
+    for dimension in ("cols", "rows"):
+        values = [s[dimension] for s in sizes.values()]
+        scale = 2 if len(sizes) == 4 else 1
+        if max(values) - min(values) > 2:
+            return False
+        if any(abs(v * scale - full[dimension]) > max(6, full[dimension] * .12) for v in values):
+            return False
+    return True
+
+
+def settle_worker_tab(tab, full):
+    # Keeping the terminal only confirms membership. Select the tab until
+    # the core reports the resulting PTY sizes, including on a place retry.
+    operate("tab.select", id=tab["id"])
+    addresses = tab_terminals(tab)
+    sizes = stable_sizes(addresses, lambda sizes: grid_ready(sizes, full),
+                         f"无法确认 {tab['name']} 的分格尺寸。请检查布局后重试 place。")
+    if len(addresses) == 1:
+        return addresses[0], "right"
+    return worker_split(sizes, full)
 
 
 def place_worker(main, address, *, migrating=False):
@@ -215,10 +285,12 @@ def place_worker(main, address, *, migrating=False):
     tabs = sorted((tab for tab in space["tabs"] if worker_tab_number(tab) and tab["id"] != master["id"]),
                   key=worker_tab_number)
     try:
+        full = master_size(master, main)
         if existing:
             tab = existing[1]
             if worker_tab_number(tab) and len(tab["terminals"]) <= 4 and all(
                     is_live_worker(main, child) for child in tab_terminals(tab)):
+                settle_worker_tab(tab, full)
                 return
         target = next((tab for tab in tabs if 1 <= len(tab["terminals"]) < 4 and all(
             is_live_worker(main, child) for child in tab_terminals(tab))), None)
@@ -227,13 +299,13 @@ def place_worker(main, address, *, migrating=False):
         if not target and existing and existing[1]["id"] != master["id"] and tab_terminals(existing[1]) == [address]:
             # A confirmed worker tab may already exist after a manual keep or a rename failure.
             operate("tab.rename", id=existing[1]["id"], name=name)
+            settle_worker_tab(existing[1], full)
             return
         if existing:
             operate("terminal.park", terminal=address)
             wait_for_placement(address, placed=False)
         if target:
-            focus_terminal(target, tab_terminals(target)[0])
-            anchor, direction = split_worker_tab(target, main)
+            anchor, direction = settle_worker_tab(target, full)
             focus_terminal(target, anchor)
         else:
             if tabs:
@@ -249,6 +321,7 @@ def place_worker(main, address, *, migrating=False):
             if tab_terminals(placed_tab) != [address] or placed_tab["id"] in {tab["id"] for tab in space["tabs"]}:
                 raise ValueError(f"worker {address} 的新页签尚未确认。")
             operate("tab.rename", id=placed_tab["id"], name=name)
+        settle_worker_tab(placed_tab, full)
     finally:
         focus_terminal(master, main)
 
@@ -266,18 +339,22 @@ def launch_args(text):
     return argv
 
 
-def start_worker(main, worker, batch, cwd, name, argv):
-    # terminal.run preserves the configured argv, including hc's template lookup.
+def worker_path():
     # Keep the core's search order; supplement it with this local caller's tools.
     path_result = command("hc", "exec", "--json", "--", "/usr/bin/printenv", "PATH")
     if path_result["code"] not in (0, 1) or path_result.get("truncated"):
         raise ValueError("无法读取本机 core 的程序搜索路径。")
     core_path = path_result["stdout"].rstrip("\n") or os.defpath
     paths = core_path.split(os.pathsep) + [p for p in os.get_exec_path() if os.path.isabs(p)]
+    return os.pathsep.join(dict.fromkeys(paths))
+
+
+def start_worker(main, worker, batch, cwd, name, argv, path):
+    # terminal.run preserves the configured argv, including hc's template lookup.
     params = {"argv": argv, "parent": main, "caller": main, "cwd": cwd, "name": name,
               "keep": True, "die_with_parent": True, "wait": False,
               "labels": {"worker": worker, "batch": batch},
-              "env": {"PATH": os.pathsep.join(dict.fromkeys(paths))}}
+              "env": {"PATH": path}}
     request = {"jsonrpc": "2.0", "id": 1, "method": "terminal.run", "params": params}
     # A template may wait for readiness and an unfinished draft in the core.
     with subprocess.Popen(["hc", "connect"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
@@ -321,16 +398,10 @@ def program_name(value):
     return name
 
 
-def check_recipient(terminal, row, batch):
+def check_launch(terminal, row, batch):
     check_owner(terminal, row, batch)
-    if terminal["state"] != "live" or (row["launch_pid"] and row["launch_pid"] != terminal.get("pid")):
+    if row["launch_pid"] and row["launch_pid"] != terminal.get("pid"):
         raise ValueError("原 worker 已退出或被替换，请按原配置新开终端。")
-    fg = terminal.get("foreground") or {}
-    if fg.get("cwd"):
-        directory = Path(fg["cwd"]).resolve()
-        project = Path(row["cwd"]).resolve()
-        if directory != project and project not in directory.parents:
-            raise ValueError("worker 前台工作目录已离开本批项目。")
     profile = json.loads(row["snapshot"]) if row["snapshot"] else {}
     actual = terminal.get("argv") or []
     configured = json.loads(row["start_argv"]) if row["start_argv"] else []
@@ -349,6 +420,19 @@ def check_recipient(terminal, row, batch):
         if (configured and command_line != configured) or (
                 not configured and program_name(actual[0]) != program_name(row["program"] or "")):
             raise ValueError("worker 启动命令与原记录不符。")
+    return profile, command_line
+
+
+def check_recipient(terminal, row, batch):
+    if terminal["state"] != "live":
+        raise ValueError("原 worker 已退出或被替换，请按原配置新开终端。")
+    profile, command_line = check_launch(terminal, row, batch)
+    fg = terminal.get("foreground") or {}
+    if fg.get("cwd"):
+        directory = Path(fg["cwd"]).resolve()
+        project = Path(row["cwd"]).resolve()
+        if directory != project and project not in directory.parents:
+            raise ValueError("worker 前台工作目录已离开本批项目。")
     exe = program_name(command_line[0])
     front = fg.get("argv") or []
     names = {program_name(s) for s in (fg.get("name"), *front[:1]) if s}
@@ -372,18 +456,21 @@ def check_recipient(terminal, row, batch):
 
 
 def migrate_batch_states(db):
-    """Upgrade pre-English ledgers once, before any state-dependent operation."""
-    if db.execute("pragma user_version").fetchone()[0] >= 1:
-        return
+    """Also repair legacy states written after an upgrade or rollback."""
     legacy = {
         "派发中": "dispatching", "已派发": "dispatched", "待验收": "awaiting_review",
         "已通过": "approved", "待答复": "needs_input", "需返修": "needs_revision",
         "受阻": "blocked", "派发异常": "dispatch_failed", "已接续": "superseded",
     }
+    version = db.execute("pragma user_version").fetchone()[0]
+    placeholders = ",".join("?" for _ in legacy)
+    if version and not db.execute(f"select 1 from batches where state in ({placeholders}) limit 1",
+                                  tuple(legacy)).fetchone():
+        return
     db.execute("begin immediate")
+    db.executemany("update batches set state=? where state=?",
+                   [(new, old) for old, new in legacy.items()])
     if db.execute("pragma user_version").fetchone()[0] == 0:
-        db.executemany("update batches set state=? where state=?",
-                       [(new, old) for old, new in legacy.items()])
         db.execute("pragma user_version = 1")
     db.commit()
 
@@ -429,6 +516,71 @@ def manage_profiles(db, a):
     print(a.id)
 
 
+def read_profile(db, worker):
+    row = db.execute("select * from profiles where id=?", (worker,)).fetchone()
+    return dict(row) if row else None
+
+
+def check_profile(db, worker, expected):
+    current = read_profile(db, worker)
+    if expected is None:
+        if current:
+            raise ValueError("已有角色必须使用 --profile 派发。")
+        return
+    if not current:
+        raise ValueError("Worker 配置已删除，请重新核对角色并新开会话。")
+    if current != {k: v for k, v in expected.items() if k != "launch_version"}:
+        raise ValueError("Worker 配置版本或职责已变更，请重新核对角色并新开会话。")
+
+
+def resume_profile(previous, profile, keep_launch):
+    if not previous["snapshot"]:
+        if profile:
+            raise ValueError("此终端没有该角色的启动快照，请按配置新开会话。")
+        return None
+    if not profile:
+        raise ValueError("此终端使用角色配置启动，不能以 --worker 续派。")
+    original = json.loads(previous["snapshot"])
+    if any(original.get(k) != profile[k] for k in ("id", "name", "duty")):
+        raise ValueError("角色名称或职责已变更，请核对任务范围后按新配置新开会话。")
+    changed = (original["agent"] != profile["agent"] or
+               launch_args(original["launch"]) != launch_args(profile["launch"]))
+    if changed and not keep_launch:
+        raise ValueError("启动配置已变更。用新配置新开会话，或以 --keep-launch 明确沿用原终端的启动配置。")
+    # Keep the reviewed role version separate from the process's launch version.
+    return {**profile, "agent": original["agent"], "launch": original["launch"],
+            "launch_version": original.get("launch_version", original["version"])}
+
+
+def claim_handoff(db, row, profile, *, retry=False):
+    # Never sleep or wait on hc with a SQLite write transaction open. Commit
+    # the final check/claim immediately before handing control to the core.
+    with dispatch_slot(), db:
+        if row["address"]:
+            terminal = command("hc", "get", row["address"], "--json")
+            check_recipient(terminal, row, row["batch"])
+            status = (terminal.get("status") or {}).get("state")
+            if status not in (None, "idle", "done"):
+                raise ValueError(f"{row['address']} 尚未就绪：{status}")
+        db.execute("begin immediate")
+        check_profile(db, row["worker"], profile)
+        owner = db.execute("select main from space_mains where space=?", (row["space"],)).fetchone()
+        if not owner or owner["main"] != row["main"]:
+            raise ValueError("原主会话登记已变更，请核对批次归属。")
+        if row["address"]:
+            latest = db.execute("""select rowid from batches where main=? and address=?
+                                   order by rowid desc limit 1""", (row["main"], row["address"])).fetchone()
+            if not latest or latest["rowid"] != row["rowid"]:
+                raise ValueError("Stale or unknown batch")
+        changed = db.execute("""update batches set state='dispatching', unsent=0
+                                where rowid=? and main=? and worker=? and batch=? and address is ?
+                                and state=? and unsent=1""",
+                             (row["rowid"], row["main"], row["worker"], row["batch"], row["address"],
+                              "dispatch_failed" if retry else "dispatching"))
+        if changed.rowcount != 1:
+            raise ValueError("批次状态已变化，请核对台账，避免重复派发。")
+
+
 def dispatch(db, a):
     task = Path(a.task)
     if not task.is_absolute() or not Path(a.cwd).is_absolute():
@@ -438,15 +590,18 @@ def dispatch(db, a):
         raise ValueError("需要非空任务单和存在的项目目录。")
     profile = None
     if a.profile:
-        profile_row = db.execute("select * from profiles where id=?", (a.profile,)).fetchone()
-        if not profile_row:
+        profile = read_profile(db, a.profile)
+        if not profile:
             raise ValueError("找不到指定的 Worker 配置。")
+        if a.profile_version is not None and profile["version"] != a.profile_version:
+            raise ValueError("Worker 配置版本已变更，请重新核对任务单。")
         if a.argv:
             raise ValueError("配置派发使用保存的启动命令。")
-        profile = dict(profile_row)
         a.worker = profile["id"]
-    elif db.execute("select 1 from profiles where id=?", (a.worker,)).fetchone():
-        raise ValueError("已有角色必须使用 --profile 派发。")
+    elif a.profile_version is not None:
+        raise ValueError("--profile-version 需要 --profile。")
+    else:
+        check_profile(db, a.worker, None)
     if a.keep_launch and not (profile and a.resume):
         raise ValueError("--keep-launch 仅用于续派已有配置的终端。")
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,29}", a.worker):
@@ -457,51 +612,41 @@ def dispatch(db, a):
     argv = a.argv[1:] if a.argv[:1] == ["--"] else a.argv
     if profile:
         argv = launch_args(profile["launch"])
-        if a.resume:
-            previous = db.execute("""select snapshot from batches where main=? and worker=? and address=?
-                                     and snapshot is not null order by rowid desc limit 1""",
-                                  (a.main, a.worker, a.resume)).fetchone()
-            if not previous:
-                raise ValueError("此终端没有该角色的启动快照，请按配置新开会话。")
-            original = json.loads(previous["snapshot"])
-            if any(original.get(k) != profile[k] for k in ("name", "duty")):
-                raise ValueError("角色名称或职责已变更，请核对任务范围后按新配置新开会话。")
-            changed = (original["agent"] != profile["agent"] or launch_args(original["launch"]) != argv)
-            if changed and not a.keep_launch:
-                raise ValueError("启动配置已变更。用新配置新开会话，或以 --keep-launch 明确沿用原终端的启动配置。")
-            profile = {**profile, "agent": original["agent"], "launch": original["launch"]}
-    program = profile["agent"] if profile else (Path(argv[0]).name if argv else None)
-    snapshot = json.dumps(profile, ensure_ascii=False) if profile else None
     parent_space, master = main_location(topology(), a.main)
+    terminal = command("hc", "get", a.resume, "--json") if a.resume else None
     space = parent_space["id"]
     db.execute("begin immediate")
+    check_profile(db, a.worker, profile)
     owner = db.execute("select main from space_mains where space=?", (space,)).fetchone()
     if not owner or owner["main"] != a.main:
         raise ValueError("当前终端尚未登记为所在 Space 的主会话。")
     if master["name"] != MASTER_TAB or tab_terminals(master) != [a.main]:
         raise ValueError("当前主会话需要独占 master 页签。请核对布局后重新 register。")
     previous = None
+    effective = profile
     if a.resume:
         previous = db.execute("""select rowid, * from batches where main=? and address=?
                                  order by rowid desc limit 1""", (a.main, a.resume)).fetchone()
         if not previous or previous["worker"] != a.worker or Path(previous["cwd"]).resolve() != Path(a.cwd).resolve():
             raise ValueError("此终端不属于该角色或项目。")
+        effective = resume_profile(previous, profile, a.keep_launch)
         if previous["state"] not in {"needs_input", "blocked", "approved", "needs_revision", "dispatch_failed"}:
             raise ValueError("上一批尚未交付或验收，请先核对台账。")
-        terminal = command("hc", "get", a.resume, "--json")
         check_recipient(terminal, previous, previous["batch"])
+    program = effective["agent"] if effective else (Path(argv[0]).name if argv else None)
+    snapshot = json.dumps(effective, ensure_ascii=False) if effective else None
     start_argv = previous["start_argv"] if previous else json.dumps(argv)
     pid = terminal.get("pid") if previous else None
     title = next((s.lstrip("# ").strip() for s in brief.splitlines() if s.startswith("# ")), task.stem)
     cursor = db.execute("""insert into batches(main,worker,batch,task,cwd,title,state,created_at,program,snapshot,
-                           space,address,start_argv,launch_pid) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           space,address,start_argv,launch_pid,unsent) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)""",
                         (*key, str(task), a.cwd, title, "dispatching", int(time.time()), program or (previous["program"] if previous else None),
                          snapshot, space, a.resume, start_argv, pid))
     rowid = cursor.lastrowid
     db.commit()
     row = db.execute("select rowid,* from batches where rowid=?", (rowid,)).fetchone()
     address = a.resume
-    unsent = False
+    unsent = True
     placed = False
     try:
         parent = command("hc", "get", a.main, "--json")
@@ -510,7 +655,8 @@ def dispatch(db, a):
         if a.resume:
             check_recipient(command("hc", "get", address, "--json"), previous, previous["batch"])
             command("hc", "label", address, f"batch={a.batch}", "--json")
-            check_recipient(command("hc", "get", address, "--json"), row, a.batch)
+            claim_handoff(db, row, profile)
+            unsent = False
             send_envelope(address, row)
         else:
             if not argv:
@@ -518,18 +664,22 @@ def dispatch(db, a):
             interactive = a.delivery == "send" or (a.delivery is None and Path(argv[0]).name == "kimi")
             slug = a.worker[:23].replace(".", "-")
             name = f"w-{slug}-{uuid.uuid4().hex[:6]}"
+            path = worker_path()
+            claim_handoff(db, row, profile)
+            unsent = False
             result = start_worker(a.main, a.worker, a.batch, a.cwd, name,
-                                  argv if interactive else [*argv, task_envelope(row)])
+                                  argv if interactive else [*argv, task_envelope(row)], path)
             address = result["address"]
             receipt = result.get("first_message") or {}
             unsent = interactive or receipt.get("sent") is False
-            if receipt.get("sent") is False:
-                raise ValueError(f"{address} 首条消息未送达：{receipt.get('reason') or 'core 未提供原因'}")
-            db.execute("update batches set address=? where rowid=?", (address, rowid))
+            db.execute("update batches set address=?, unsent=? where rowid=? and state='dispatching'",
+                       (address, int(unsent), rowid))
             db.commit()
             terminal = command("hc", "get", address, "--json")
             db.execute("update batches set launch_pid=? where rowid=?", (terminal.get("pid"), rowid))
             db.commit()
+            if receipt.get("sent") is False:
+                raise ValueError(f"{address} 首条消息未送达：{receipt.get('reason') or 'core 未提供原因'}")
             if interactive:
                 # Show readiness/trust dialogs while the worker is waiting for input.
                 place(a.main, address)
@@ -538,11 +688,13 @@ def dispatch(db, a):
                 if ready.get("reason") != "status" or ready.get("status") not in {"idle", "done"}:
                     raise ValueError(f"{address} 首条任务尚未发送，请检查就绪界面：{ready}")
                 row = db.execute("select rowid,* from batches where rowid=?", (rowid,)).fetchone()
-                check_recipient(command("hc", "get", address, "--json"), row, a.batch)
+                claim_handoff(db, row, profile)
                 unsent = False  # From here a transport failure has an unknown delivery outcome.
                 send_envelope(address, row)
         set_dispatched(db, rowid)
-    except Exception as exc:
+    except (Exception, KeyboardInterrupt) as exc:
+        if isinstance(exc, KeyboardInterrupt) and not unsent:
+            raise  # The core may already have accepted this task.
         db.execute("""update batches set address=coalesce(address,?), state='dispatch_failed', note=?, unsent=?
                       where rowid=? and state='dispatching'""", (address, str(exc), int(unsent), rowid))
         db.commit()
@@ -571,8 +723,8 @@ def set_dispatched(db, rowid):
 
 def deliver(db, row):
     if row["state"] != "dispatch_failed" or not row["unsent"]:
-        raise ValueError("仅可补投明确未送达的首条任务；请先核对当前回合和报告。")
-    main, address, batch = row["main"], row["address"], row["batch"]
+        raise ValueError("仅可补投明确未送达的任务；请先核对当前回合和报告。")
+    main, address = row["main"], row["address"]
     space, tab = main_location(topology(), main)
     owner = db.execute("select main from space_mains where space=?", (space["id"],)).fetchone()
     if (not owner or owner["main"] != main or space["id"] != row["space"] or
@@ -580,14 +732,8 @@ def deliver(db, row):
         raise ValueError("请在仍登记为当前主会话的原终端补投。")
     if not Path(row["task"]).read_text(encoding="utf-8").strip():
         raise ValueError("原任务单为空。")
-    terminal = command("hc", "get", address, "--json")
-    check_recipient(terminal, row, batch)
-    status = (terminal.get("status") or {}).get("state")
-    if status not in (None, "idle", "done"):
-        raise ValueError(f"{address} 尚未就绪：{status}")
-    # The caller holds BEGIN IMMEDIATE and has already selected the latest row.
-    db.execute("update batches set state='dispatching', unsent=0 where rowid=?", (row["rowid"],))
-    db.commit()
+    profile = json.loads(row["snapshot"]) if row["snapshot"] else None
+    claim_handoff(db, row, profile, retry=True)
     try:
         send_envelope(address, row)
     except Exception as exc:
@@ -620,10 +766,11 @@ def main():
     role = d.add_mutually_exclusive_group(required=True)
     role.add_argument("--profile")
     role.add_argument("--worker")
+    d.add_argument("--profile-version", type=int, help="profile version verified for this brief")
     d.add_argument("--keep-launch", action="store_true")
     for name in ("batch", "cwd", "task"):
         d.add_argument("--" + name, required=True)
-    d.add_argument("--delivery", choices=["argv", "send"], help="首次启动时追加封套或就绪后发送")
+    d.add_argument("--delivery", choices=["argv", "send"], help="pass the first task at launch or send it once ready")
     d.add_argument("--resume")
     d.add_argument("argv", nargs=argparse.REMAINDER)
     for name in ("reply", "review", "deliver"):
@@ -648,6 +795,8 @@ def main():
     scoped_list = a.action == "list" and (a.space or a.unassigned)
     if not a.main and not (config_action or scoped_list or a.action in {"migrate-history", "assign-history", "recorded-spaces", "purge-closed"}):
         p.error("Missing main terminal")
+    if not APP_HOME.is_absolute() or DB.parent.is_symlink() or DB.is_symlink():
+        p.error("Use an absolute Herdr home and a local Nexus data directory and ledger without symlinks.")
     DB.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with closing(sqlite3.connect(DB, timeout=10)) as db, db:
         db.row_factory = sqlite3.Row
@@ -671,6 +820,8 @@ def main():
                 db.execute(f"alter table batches add column {name} {fields[name]}")
             db.commit()
         db.execute("create index if not exists batches_space on batches(space)")
+        # The panel checks for late legacy writes on every refresh.
+        db.execute("create index if not exists batches_state on batches(state)")
         migrate_batch_states(db)
         if a.action == "register":
             register(db, a.main)
@@ -711,7 +862,8 @@ def main():
             print(json.dumps(list(timeline(rows)), ensure_ascii=False))
         else:
             key = (a.main, a.address, a.batch)
-            db.execute("begin immediate")
+            if a.action != "deliver":
+                db.execute("begin immediate")
             row = db.execute("select rowid,* from batches where main=? and address=? order by rowid desc limit 1",
                              key[:2]).fetchone()
             if not row and a.action == "reply" and db.execute(
@@ -723,7 +875,7 @@ def main():
                                     and address is null and state in ('dispatching','dispatch_failed')""",
                                  (a.main, terminal["labels"].get("worker"), a.batch)).fetchone()
                 if row:
-                    check_owner(terminal, row, a.batch)
+                    check_launch(terminal, row, a.batch)
                     db.execute("update batches set address=?, launch_pid=? where rowid=?",
                                (a.address, terminal.get("pid"), row["rowid"]))
             if not row or row["batch"] != a.batch:
@@ -740,8 +892,10 @@ def main():
                 marker = re.fullmatch(r"\[WORKER_(COMPLETE|QUESTION|BLOCKED)\] batch=(\S+) (.+)", a.text)
                 if not marker or marker[2] != a.batch or row["state"] not in {"dispatched", "dispatch_failed", "dispatching"}:
                     raise ValueError("Invalid sentinel or batch state")
-                if row["state"] == "dispatching" and row["address"]:
-                    check_owner(command("hc", "get", a.address, "--json"), row, a.batch)
+                if row["unsent"]:
+                    raise ValueError("任务尚未发送，不能登记回执。")
+                if row["state"] in {"dispatching", "dispatch_failed"} and row["address"]:
+                    check_launch(command("hc", "get", a.address, "--json"), row, a.batch)
                 if marker[1] == "COMPLETE" and not re.fullmatch(r"report=/\S.*", marker[3]):
                     raise ValueError("Expected absolute report path")
                 if marker[1] == "COMPLETE":

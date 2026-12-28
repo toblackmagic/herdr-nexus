@@ -38,6 +38,8 @@ function dispatchNote({state, note}) {
     .replace(/终端 (\S+) 的放置尚未确认。/, "Could not confirm placement of $1.")
     .replace(/终端 (\S+) 的移出尚未确认。/, "Could not confirm removal of $1.")
     .replace(/无法确认 (\S+) 的空余分格。请检查布局后重试 place。/, "Check for space on $1 and retry place.")
+    .replace(/无法确认 (\S+) 的分格尺寸。请检查布局后重试 place。/, "Check the pane sizes on $1 and retry place.")
+    .replace("无法确认主窗格尺寸，请检查布局后重试 place。", "Check the lead pane size and retry place.")
     .replace(/无法唯一定位终端 (\S+) 的窗格。/, "Could not identify a single pane for $1.")
     .replace(/找不到主终端 (\S+) 的窗格。请核对当前会话，再显式传入 --main 终端地址。/, "Check the lead pane for $1 and pass its address with --main.")
     .replace(/(\S+) 不是该主会话的在运行 worker。/, "$1 is not an active Worker of this lead.")
@@ -50,6 +52,11 @@ function dispatchNote({state, note}) {
     .replace(/(\S+) 首条消息未送达：/, "The first message did not reach $1. ")
     .replace("core 未提供原因", "The core did not provide a reason.")
     .replace(/(\S+) 首条任务尚未发送，请检查就绪界面：/, "The first task is unsent. Check whether $1 is ready. ")
+    .replace(/(\S+) 尚未就绪：/, "Worker $1 is not ready. ")
+    .replace("Worker 配置已删除，请重新核对角色并新开会话。", "The profile was deleted. Check the role and start a new session.")
+    .replace("Worker 配置版本或职责已变更，请重新核对角色并新开会话。", "The profile changed. Check the role and start a new session.")
+    .replace("原主会话登记已变更，请核对批次归属。", "The lead changed. Check the batch owner.")
+    .replace("批次状态已变化，请核对台账，避免重复派发。", "The batch changed. Check the timeline before retrying.")
     .replace(/(\S+) 启动后退出（(-?\d+)），请用 hc read \1 查看程序输出。/, "$1 exited with code $2. Run hc read $1 to see the output.")
     .replace("终端的父项、角色、批次标签或启动目录与记录不符。", "The parent, role, batch, or directory differs from the recorded Worker.")
     .replace("原 worker 已退出或被替换，请按原配置新开终端。", "The Worker exited or was replaced. Start a new terminal with its profile.")
@@ -203,18 +210,27 @@ export default class Batches extends View {
       || this.programs.get(row.worker) || (p?.shell ? null : p);
   }
 
-  liveStatus(row) {
+  matchingTerminal(row) {
     const terminal = this.live.get(row.address);
-    return !row.historical && (row.state === "dispatched" || row.state === "dispatching")
-      && terminal?.labels?.batch === row.batch
-      && terminal.labels.worker === row.worker ? terminal.status : null;
+    return !row.historical && terminal?.labels?.batch === row.batch
+      && terminal.labels.worker === row.worker ? terminal : null;
+  }
+
+  liveStatus(row) {
+    if (row.state !== "dispatched" && row.state !== "dispatching") return null;
+    return this.matchingTerminal(row)?.status;
   }
 
   running(row) {
-    return this.liveStatus(row) === "working";
+    return !row.unsent && this.liveStatus(row) === "working";
   }
 
   label(row) {
+    if (row.unsent && (row.state === "dispatch_failed" || row.state === "dispatching")) {
+      const terminal = this.matchingTerminal(row);
+      if (terminal?.status === "blocked") return "Unsent · Check terminal";
+      if (terminal) return row.state === "dispatching" ? "Waiting for readiness" : "Unsent";
+    }
     if (this.liveStatus(row) === "blocked") return "Blocked · Check terminal";
     return this.running(row) ? "Running" : stateLabel(row);
   }

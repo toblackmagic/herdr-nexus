@@ -41,8 +41,8 @@ The Spaces mod calls Git and `hc` and uses `watchFolder`. Worker mods call the l
 
 ## Watch out
 
-- Review the files and the target Herdr installation's `AGENTS.md`. Explain the program execution and local file access before installing. Run `./install.sh --dry-run`, then `./install.sh` and `herdr-app do layout.switch --name herdr-nexus`. Stop on name conflicts. See [installation instructions](README.md#install).
-- Include the skill when installing from the Gallery. The installer copies `skills/herdr-nexus/SKILL.md` to `herdr-nexus/SKILL.md` under the Herdr configuration directory, alongside the notices and licenses. For a manual install, copy these files as well as the layout, preview SVG, and all eight mod folders. Ask the lead agent to read the installed skill. The gear only manages profiles.
+- Review the code and the target Herdr installation's `AGENTS.md`. Explain local program execution and file access before following the [installation steps](README.md#install). Run `./install.sh --dry-run` and resolve conflicts before installing.
+- Use `./install.sh` to install the layout, modules, skill and license files together. Activate the layout with `herdr-app do layout.switch --name herdr-nexus`. Ask the lead to read `herdr-nexus/SKILL.md` under the Herdr configuration directory.
 - The panel, profile dialog, and skill instructions use English. Preserve user-entered names, responsibilities, commands, and reports in their original language. A new installation has no profiles. Configure trusted local commands and keep credentials out of arguments. Agents use their own network access, permissions, and billing.
 - Use a local POSIX environment with Herdr App, `hc`, Git, and Python 3 with SQLite and `fcntl`. The lead and Workers need access to the same paths. Profiles and batch records live in `herdr-nexus/batches.sqlite3` under the Herdr configuration directory. Closing a local Space triggers cleanup of its batch records. Keep important reports separately.
 
@@ -52,4 +52,4 @@ The Spaces mod calls Git and `hc` and uses `watchFolder`. Worker mods call the l
 2. The batch panel starts hidden. Toggle it, resize it, and reload. Herdr restores the last state. Toggling Files or Changes leaves the batch panel alone.
 3. Save a local Worker profile and reopen the gear dialog. A second Space sees the same profile and has its own batch list.
 4. With three local test Workers, the lead occupies its own tab and the next tab contains three Worker terminals. Leave one batch running, submit a report for another, and approve the third. The panel distinguishes all three and opens the corresponding reports and live terminals.
-5. Switch to a different layout and uninstall. Existing layouts, unrelated shortcuts, and saved Worker profiles survive.
+5. In an isolated home, switch to a different layout, upgrade, roll back and uninstall. Existing layouts, unrelated shortcuts, and saved Worker profiles survive.

@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -36,13 +37,106 @@ class WorkerGridTest(unittest.TestCase):
                 self.assertEqual(batches.worker_split(dict(zip("abc", sizes)), full), expected)
 
     def test_stale_dimensions_are_retried(self):
-        tab = {"name": "workers-01", "terminals": [{"terminal": t} for t in "ab"]}
+        tab = {"id": "tab", "name": "workers-01", "terminals": [{"terminal": t} for t in "ab"]}
         full = dict(cols=159, rows=46)
         half = dict(cols=77, rows=46)
         stale = dict(cols=159, rows=21)
-        with patch.object(batches, "command", side_effect=[full, stale, stale, full, half,
-                                                            half, half, half, half]), patch.object(batches.time, "sleep"):
-            self.assertEqual(batches.split_worker_tab(tab, "lead"), ("a", "down"))
+        with patch.object(batches, "command", side_effect=[stale, stale, full, half, half, half, half, half]), \
+                patch.object(batches, "operate"), patch.object(batches.time, "sleep"):
+            self.assertEqual(batches.settle_worker_tab(tab, full), ("a", "down"))
+
+    def test_spanning_pane_uses_visible_peers(self):
+        quarter = dict(cols=77, rows=21)
+        sizes = {"a": quarter, "b": quarter}
+        stale = dict(cols=195, rows=60)
+        for last, expected in [
+            (dict(cols=159, rows=21), ("c", "right")),
+            (dict(cols=77, rows=46), ("c", "down")),
+            (dict(cols=200, rows=120), None),
+            (dict(cols=200, rows=21), None),
+            (dict(cols=159, rows=46), None),
+        ]:
+            with self.subTest(last=last):
+                self.assertEqual(batches.worker_split({**sizes, "c": last}, stale), expected)
+
+    def test_place_selects_and_settles_before_returning_to_master(self):
+        def pane(t):
+            return {"terminal": t, "pane": "p" + t}
+
+        master = {"id": "m", "name": "master", "terminals": [pane("lead")]}
+        workers = {"id": "w", "name": "workers-01", "terminals": list(map(pane, "abc"))}
+        space = {"id": "s", "tabs": [master, workers]}
+        actions = []
+        active = "w"
+        redraws = 0
+        lead = iter([195, 159, 159])
+
+        def operate(action, **params):
+            nonlocal active
+            actions.append((action, params))
+            active = "m" if params.get("pane") == "plead" else "w"
+
+        def get(exe, op, address, *args):
+            nonlocal redraws
+            if address == "lead":
+                self.assertEqual(active, "m")
+                return dict(cols=next(lead, 159), rows=46)
+            self.assertEqual(active, "w")
+            if address == "d":
+                redraws += 1
+                if redraws <= 2:
+                    return dict(cols=200, rows=120)
+            if address == "c" and redraws < 2:
+                return dict(cols=159, rows=21)
+            return dict(cols=77, rows=21)
+
+        def keep(address, direction):
+            self.assertEqual(actions[-1], ("pane.focus", {"pane": "pc"}))
+            self.assertEqual((address, direction), ("d", "right"))
+            workers["terminals"].append(pane(address))
+            return space, workers
+
+        with patch.multiple(batches, command=get, operate=operate, topology=lambda: [space],
+                            keep_terminal=keep, is_live_worker=lambda *_: True), patch.object(batches.time, "sleep"):
+            batches.place_worker("lead", "d")
+            self.assertGreaterEqual(redraws, 4)
+            self.assertEqual(active, "m")
+            self.assertEqual(actions.count(("tab.select", {"id": "w"})), 2)
+            # A place retry on an existing pane refreshes dimensions without another keep.
+            batches.place_worker("lead", "d")
+            self.assertGreaterEqual(redraws, 6)
+            self.assertEqual(active, "m")
+            with patch.object(batches, "grid_ready", return_value=False), self.assertRaisesRegex(ValueError, "place"):
+                batches.place_worker("lead", "d")
+            self.assertEqual(active, "m")
+
+    def test_shared_master_measurement_restores_zoom(self):
+        tab = {"terminals": [{"terminal": "lead", "pane": "p"}, {"terminal": "child"}]}
+        half, full = dict(cols=77, rows=46), dict(cols=159, rows=46)
+        with patch.object(batches, "command", side_effect=[half, half, full, full]), \
+                patch.object(batches, "operate") as op, patch.object(batches.time, "sleep"):
+            self.assertEqual(batches.master_size(tab, "lead"), full)
+        self.assertEqual([call.args[0] for call in op.call_args_list], ["pane.focus", "pane.zoom", "pane.zoom"])
+
+
+class DispatchIntervalTest(unittest.TestCase):
+    def test_competing_cli_processes_space_out_handoffs(self):
+        probe = """
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+import batches
+batches.DB = Path(sys.argv[2]) / 'batches.sqlite3'
+batches.DISPATCH_INTERVAL = 0.12
+with batches.dispatch_slot():
+    print(batches.time.monotonic())
+"""
+        with TemporaryDirectory() as home:
+            processes = [subprocess.Popen([sys.executable, "-IBc", probe, str(script.parent), home],
+                                          text=True, stdout=subprocess.PIPE) for _ in range(3)]
+            times = sorted(float(p.communicate(timeout=10)[0]) for p in processes)
+            self.assertTrue(all(p.returncode == 0 for p in processes))
+            self.assertTrue(all(b - a >= .119 for a, b in zip(times, times[1:])), times)
 
 
 class BatchTest(unittest.TestCase):
@@ -69,6 +163,7 @@ class BatchTest(unittest.TestCase):
 
         overrides = patch.multiple(
             batches, APP_HOME=self.home, DB=self.home / "batches.sqlite3",
+            DISPATCH_INTERVAL=0, worker_path=lambda: "/bin",
             command=self.core, topology=lambda: [self.space], start_worker=self.start,
             place=lambda *_: None, operate=self.rename_tab,
         )
@@ -115,7 +210,7 @@ class BatchTest(unittest.TestCase):
             return self.wait_status
         self.fail(f"Unexpected hc operation {op}")
 
-    def start(self, main, worker, batch, cwd, name, argv):
+    def start(self, main, worker, batch, cwd, name, argv, path):
         self.terminal = {
             "address": self.address, "state": "live", "parent": main, "pid": 123,
             "labels": {"worker": worker, "batch": batch}, "cwd": cwd, "argv": argv,
@@ -137,6 +232,178 @@ class BatchTest(unittest.TestCase):
 
     def row(self, batch):
         return next(row for row in json.loads(self.cli("list")) if row["batch"] == batch)
+
+    def edit(self, version=1, name="reviewer", duty="review", launch="codex --no-daemon"):
+        self.cli("save-profile", "--id", self.profile, "--version", str(version), "--name", name,
+                 "--duty", duty, "--agent", "codex", "--launch", launch)
+
+    def remove(self):
+        self.cli("remove-profile", "--id", self.profile, "--version", "1")
+
+    def test_profile_version_pins_the_brief_even_after_equivalent_edit(self):
+        self.edit()
+        with self.assertRaisesRegex(ValueError, "版本"):
+            self.dispatch("01", "--profile-version", "1")
+        self.assertIsNone(self.terminal)
+        self.assertEqual(json.loads(self.cli("list")), [])
+        self.dispatch("01", "--profile-version", "2")
+
+    def test_edit_during_topology_lookup_rejects_new_and_resumed_batches(self):
+        def rename():
+            self.edit(version=1 if self.terminal is None else 2, name="new reviewer")
+            return [self.space]
+
+        with patch.object(batches, "topology", rename), self.assertRaisesRegex(ValueError, "变更"):
+            self.dispatch("01")
+        self.assertIsNone(self.terminal)
+        self.assertEqual(json.loads(self.cli("list")), [])
+        self.dispatch("01")
+        self.reply("01", "QUESTION")
+        with patch.object(batches, "topology", rename), self.assertRaisesRegex(ValueError, "变更"):
+            self.dispatch("02", "--resume", self.address, "--keep-launch")
+        self.assertEqual(self.terminal["labels"]["batch"], "01")
+        self.assertEqual(len(json.loads(self.cli("list"))), 1)
+        self.assertFalse(self.sends)
+
+    def test_removal_after_recording_prevents_argv_launch(self):
+        with patch.object(batches, "worker_path", self.remove), self.assertRaisesRegex(ValueError, "删除"):
+            self.dispatch("01")
+        self.assertIsNone(self.terminal)
+        self.assertEqual(self.row("01")["state"], "dispatch_failed")
+
+    def test_wait_rechecks_current_profile_and_preserves_unsent(self):
+        def during_wait(exe, op, *args, **kwargs):
+            if op == "wait":
+                change()
+            return self.core(exe, op, *args, **kwargs)
+
+        for batch, change in [
+            ("01", lambda: self.edit(duty="implementation")),
+            ("02", lambda: self.edit(version=2, name="new role")),
+            ("03", lambda: self.edit(version=3, launch="codex --model newer")),
+            ("04", lambda: self.cli("remove-profile", "--id", self.profile, "--version", "4")),
+        ]:
+            with self.subTest(batch=batch), patch.object(batches, "command", during_wait):
+                self.address = "t" + batch
+                with self.assertRaisesRegex(ValueError, "配置"):
+                    self.dispatch(batch, "--delivery", "send")
+                row = self.row(batch)
+                self.assertEqual((row["state"], row["unsent"]), ("dispatch_failed", 1))
+                with self.assertRaisesRegex(ValueError, "配置"):
+                    self.cli("deliver", self.address, batch)
+                self.assertEqual(self.row(batch), row)
+                self.assertFalse(self.sends)
+
+    def test_wait_with_unchanged_role_sends_once(self):
+        self.dispatch("01", "--delivery", "send")
+        self.assertEqual(self.row("01")["state"], "dispatched")
+        self.assertEqual(len(self.sends), 1)
+
+    def test_profile_can_change_while_redelivery_queues(self):
+        self.wait_status = {"reason": "status", "status": "blocked"}
+        with self.assertRaisesRegex(ValueError, "尚未发送"):
+            self.dispatch("01", "--delivery", "send")
+        before = self.row("01")
+        with patch.object(batches, "DISPATCH_INTERVAL", 60), \
+                patch.object(batches.time, "sleep", side_effect=lambda _: self.edit()), \
+                self.assertRaisesRegex(ValueError, "版本"):
+            self.cli("deliver", self.address, "01")
+        self.assertFalse(self.sends)
+        self.assertEqual(self.row("01"), before)
+
+    def test_interrupted_readiness_can_be_retried_but_transport_is_uncertain(self):
+        def interrupt(exe, op, *args, **kwargs):
+            if op == "wait":
+                raise KeyboardInterrupt()
+            return self.core(exe, op, *args, **kwargs)
+
+        with patch.object(batches, "command", interrupt), self.assertRaises(KeyboardInterrupt):
+            self.dispatch("01", "--delivery", "send")
+        self.assertEqual(self.row("01")["unsent"], 1)
+        self.send_error = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.cli("deliver", self.address, "01")
+        self.assertEqual(self.row("01")["unsent"], 0)
+        with self.assertRaisesRegex(ValueError, "仅可补投"):
+            self.cli("deliver", self.address, "01")
+        self.assertEqual(len(self.sends), 1)
+
+    def test_retry_cannot_use_a_stale_claim(self):
+        self.wait_status = {"reason": "status", "status": "blocked"}
+        with self.assertRaisesRegex(ValueError, "尚未发送"):
+            self.dispatch("01", "--delivery", "send")
+        with closing(sqlite3.connect(batches.DB)) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute("select rowid,* from batches").fetchone()
+            self.cli("deliver", self.address, "01")
+            with self.assertRaisesRegex(ValueError, "批次状态"):
+                batches.deliver(db, row)
+        self.assertEqual(len(self.sends), 1)
+
+    def test_placement_failure_after_delivery_only_needs_place(self):
+        with patch.object(batches, "place", side_effect=ValueError("redraw")):
+            self.dispatch("01")
+        row = self.row("01")
+        self.assertEqual((row["state"], row["unsent"]), ("dispatched", 0))
+        self.assertIn("redraw", row["note"])
+        with self.assertRaisesRegex(ValueError, "仅可补投"):
+            self.cli("deliver", self.address, "01")
+        self.cli("place", self.address)
+        self.assertIsNone(self.row("01")["note"])
+        self.assertFalse(self.sends)
+
+    def test_edit_before_retry_or_recovery_cannot_reach_old_terminal(self):
+        self.wait_status = {"reason": "status", "status": "blocked"}
+        with self.assertRaisesRegex(ValueError, "尚未发送"):
+            self.dispatch("01", "--delivery", "send")
+        before = self.row("01")
+        self.edit(duty="implementation")
+        self.terminal["status"] = {"state": "idle"}
+        with self.assertRaisesRegex(ValueError, "职责"):
+            self.cli("deliver", self.address, "01")
+        with self.assertRaisesRegex(ValueError, "尚未发送"):
+            self.reply("01")
+        with self.assertRaisesRegex(ValueError, "职责"):
+            self.dispatch("02", "--resume", self.address, "--keep-launch")
+        self.assertEqual(self.row("01"), before)
+        self.assertFalse(self.sends)
+
+    def test_removed_profile_cannot_be_resumed_as_manual_worker(self):
+        self.dispatch("01")
+        self.reply("01", "QUESTION")
+        self.remove()
+        with self.assertRaisesRegex(ValueError, "--worker"):
+            self.cli("dispatch", "--worker", self.profile, "--batch", "02", "--resume", self.address,
+                     "--cwd", str(self.project), "--task", str(self.task))
+        self.assertFalse(self.sends)
+
+    def test_recheck_profile_after_relabel(self):
+        self.dispatch("01")
+        self.reply("01", "QUESTION")
+
+        def during_label(exe, op, *args, **kwargs):
+            result = self.core(exe, op, *args, **kwargs)
+            if op == "label":
+                self.edit(duty="different")
+            return result
+
+        with patch.object(batches, "command", during_label), self.assertRaisesRegex(ValueError, "职责"):
+            self.dispatch("02", "--resume", self.address)
+        self.assertFalse(self.sends)
+        self.assertFalse(self.row("01")["historical"])
+
+    def test_keep_launch_tracks_actual_version_across_followups(self):
+        self.dispatch("01")
+        self.reply("01", "QUESTION")
+        for version, batch in [(1, "02"), (2, "03")]:
+            self.edit(version=version, launch=f"codex --model test{version}")
+            with self.assertRaisesRegex(ValueError, "--keep-launch"):
+                self.dispatch(batch, "--resume", self.address)
+            self.dispatch(batch, "--resume", self.address, "--keep-launch")
+            snapshot = json.loads(self.row(batch)["snapshot"])
+            self.assertEqual((snapshot["version"], snapshot["launch_version"]), (version + 1, 1))
+            self.assertEqual(snapshot["launch"], "codex --no-daemon")
+            self.reply(batch, "QUESTION")
 
     def test_profile_cannot_be_shadowed_by_manual_launch(self):
         with self.assertRaisesRegex(ValueError, "--profile"):
@@ -188,6 +455,18 @@ class BatchTest(unittest.TestCase):
             self.assertEqual(db.execute("pragma user_version").fetchone()[0], 1)
             after[2] = "approved"
             self.assertEqual([r[0] for r in db.execute("select state from batches order by rowid")], after)
+
+    def test_legacy_writer_after_upgrade_can_still_be_reviewed(self):
+        self.dispatch("01")
+        for state in ("已派发", "待验收"):
+            with closing(sqlite3.connect(batches.DB)) as db, db:
+                self.assertEqual(db.execute("pragma user_version").fetchone()[0], 1)
+                db.execute("update batches set state=?, note='旧备注', delivery='旧回执'", (state,))
+            if state == "已派发":
+                self.assertEqual(self.row("01")["state"], "dispatched")
+        self.cli("review", self.address, "01", "pass", "已核对")
+        row = self.row("01")
+        self.assertEqual((row["state"], row["note"], row["delivery"]), ("approved", "已核对", "旧回执"))
 
     def test_delivered_resume_survives_interruption_and_late_sender(self):
         self.dispatch("01")
@@ -265,6 +544,12 @@ class BatchTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.reply("01")
         self.terminal["parent"] = self.main
+        argv = self.terminal["argv"]
+        self.terminal["argv"] = ["codex", "--model", "different"]
+        with self.assertRaisesRegex(ValueError, "启动命令"):
+            self.reply("01")
+        self.terminal["argv"] = argv
+        self.edit(duty="new duty")  # Verify the original launch, even after a later edit.
         self.report.unlink()
         with self.assertRaises(ValueError):
             self.reply("01")

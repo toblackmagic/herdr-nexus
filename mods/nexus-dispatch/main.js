@@ -20,6 +20,7 @@ const cardHeight = 100, gap = 14, inset = 16;
 function ordered(rows) {
   const ids = shared(orderKey);
   if (!Array.isArray(ids)) return rows;
+  // Stable sort keeps new profiles in creation order after the saved roles.
   const rank = new Map(ids.map((id, i) => [id, i]));
   return rows.sort((a,b) => (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length));
 }
@@ -28,7 +29,7 @@ const labels = { name: "Role name", duty: "Responsibilities", launch: "Launch co
 const hints = { name: "e.g. Frontend developer", duty: "What should this Worker handle?", launch: "pi --model deepseek/deepseek-flash --thinking max" };
 const quote = s => /^[\w./+-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'";
 
-// The original local batch helper returns these validation messages on stderr.
+// Show profile validation errors in the language of the dialog.
 const profileErrors = {
   "请填写名称、职责、Agent 和启动命令。": "Enter a role name, responsibilities, agent, and launch command.",
   "请填写启动命令。": "Enter a launch command.",

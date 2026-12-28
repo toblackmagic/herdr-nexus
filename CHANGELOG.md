@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.1.0 (2026-12-29)
+
+Configure Worker profiles once, run parallel reviews across local projects and follow each batch in its Herdr Space.
+
+Download `herdr-nexus.tar.gz` and `SHA256SUMS` from this release. On macOS, run `shasum -a 256 -c SHA256SUMS` in the download directory. Extract the archive and follow the installation instructions in `README.md` or `README.zh-CN.md`.
+
+### Added
+
+- Upgrade or roll back the installed program while keeping Worker profiles, batch history, shortcuts and preferences. Upgrades check for local changes before replacing files.
+- Pass `--profile-version` with `--profile` to dispatch against the exact role reviewed for a task.
+
+### Fixed
+
+- Dispatch, follow-ups and redelivery recheck the Worker profile when it changes mid-task. An interrupted launch can accept a verified receipt without sending the task twice.
+- Launch and send requests sharing a database stay at least two seconds apart, even across processes.
+- Worker placement waits for the selected tab to finish resizing before returning focus to the lead.
+- Task Batches distinguishes an unsent assignment from a delivered task awaiting permission.
+- Uninstall stops when another layout still needs Nexus modules.
+
 ## 2026-12-28
 
 ### Fixed
@@ -10,8 +29,4 @@
 ### Changed
 
 - Dispatch requires `--profile` for configured Workers. A change to a profile’s name or duties requires a fresh session.
-- The orchestration skill now covers launch command repairs, Pi project trust, Claude Code Auto prompts and separate action approvals. It also explains how to validate batch IDs, limit synthetic tasks and verify wrapped receipts.
-
-### Tests
-
-- Added regression tests for split direction, stale pane dimensions, manual launch attempts with configured role IDs and resuming after a duty change.
+- The skill explains how to check launch commands, handle project trust and permission prompts, and verify receipts in narrow terminals.

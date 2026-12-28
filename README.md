@@ -2,71 +2,82 @@
 
 English · [简体中文](README.zh-CN.md)
 
-**Configure multiple Workers once, then coordinate them with the included orchestration skill.** Give each Worker a role, a local coding agent, and a launch command. Your lead agent can assign independent tasks in parallel, collect reports, and send revisions back to the same Worker. You can follow each batch in one [Herdr](https://herdr.dev/) Space.
+**Configure Workers once and use them across projects in [Herdr](https://herdr.dev/).** Give each Worker a role, a coding agent and a launch command. The included [skill](skills/herdr-nexus/SKILL.md) guides your lead agent through assigning tasks, checking reports and requesting revisions.
 
-![Herdr Nexus showing a lead terminal, three Workers, and batches in progress, awaiting review, and approved](preview.png)
+![Herdr Nexus with three Workers and a batch panel showing progress, pending review and approval](preview.png)
 
-## How the pieces work together
+## Features
 
-Imagine a release review. One Worker checks the API contract, another reviews navigation, and a third tests the first launch. They can use different agents, or the same agent with different model settings.
+- **Reusable roles.** Assign different agents to different responsibilities, or use the same agent with different settings.
+- **Parallel work.** The lead has its own tab. Each Worker tab holds up to four terminals.
+- **Review by Space.** Open a task brief or report, jump to the terminal and follow each decision in **Task Batches**. A revision gets a new batch so the earlier report stays visible.
 
-1. **Define the roles.** Open **Task Batches** using the icon beside `+`. Click the **Configure Workers** gear to create reusable Worker profiles. Each stores a name, responsibilities, an installed agent, and its launch command.
-2. **Ask the lead agent to coordinate.** The [Nexus skill](skills/herdr-nexus/SKILL.md) explains how to choose profiles, write scoped task briefs, dispatch work, and check the results. The lead stays in `master`. Workers open in `workers-01` and subsequent tabs, up to four terminals per tab.
-3. **Review each batch.** Open a brief or report, jump to the live terminal, or ask the lead to request a revision. A follow-up gets a new batch number, so the earlier report and review remain visible.
+## Requirements
 
-![Three reusable Worker profiles in the settings dialog](docs/workers.png)
+Open Herdr App once. Make sure `herdr-app`, `hc`, Git and Python 3 with `sqlite3` and `fcntl` are on your PATH. Install and sign in to the coding agents you want to use. The lead and Workers need access to the same local file paths.
 
-The screenshots use local demo processes. A fresh installation starts with an empty profile list. The panel, profile editor, and skill instructions are in English. Worker names, responsibilities, commands, and reports appear as entered.
+Tested on macOS with Herdr App 0.1.21, hc 0.1.23 and Python 3.14. Linux is unverified.
 
 ## Install
 
-Open Herdr at least once. Check that `herdr-app`, `hc`, and `python3` are on your PATH. Python needs the standard `sqlite3` and `fcntl` modules. Git supplies branch and worktree information. Install and authenticate the coding agents you want to use.
+Review the [Gallery recipe](RECIPE.md) and code before installing. Herdr modules can run local programs and read files. The default configuration directory is `~/.config/herdr-app`. If you set `HERDR_APP_HOME`, use the same absolute path for Herdr, the installer and your agents.
 
-Tested on macOS with Herdr App 0.1.21, hc 0.1.23, and Python 3.14. Linux is unverified. Worker orchestration requires a local POSIX environment with shared file paths.
+Extract `herdr-nexus.tar.gz` from the [latest release](https://github.com/toblackmagic/herdr-nexus/releases/latest) and start at `cd herdr-nexus`, or clone the repository for the latest source.
 
 ```sh
 git clone https://github.com/toblackmagic/herdr-nexus.git
 cd herdr-nexus
 ./install.sh --dry-run
-```
-
-Read [the Gallery recipe](RECIPE.md) and the code before installing. Herdr mods can run local programs and read files. The installer checks all eight modules and stops if a destination already exists.
-
-```sh
 ./install.sh
 herdr-app do layout.switch --name herdr-nexus
 ```
 
-On macOS, use `./install.sh --shortcut` in place of `./install.sh` to add `⌘⇧B` for the batch panel if the binding is available. The default install leaves key bindings alone. The panel starts collapsed and remembers its last state.
+The preflight checks dependencies and conflicts. The installer checks all eight modules and stops if a destination is already in use. For an existing installation, see [Upgrade and uninstall](#upgrade-and-uninstall).
 
-## Try the skill
+On macOS, replace `./install.sh` with `./install.sh --shortcut` to add ⌘⇧B for the panel if available. The default install leaves shortcuts unchanged.
 
-Open a lead agent in its own tab in a local Space. For Codex, follow `hc --skill` on your machine. Ask the lead to start with this prompt.
+## Quick start
 
-> Read ~/.config/herdr-app/herdr-nexus/SKILL.md. List my Worker profiles and the batches in this Space. Wait for my instructions before starting any Workers.
+1. Open **Task Batches** with the sidebar icon beside `+`. The panel starts collapsed and remembers its width and visibility.
+2. Click the gear to **Configure Workers**. Add two roles called **Setup reviewer** and **Link reviewer**. Give the first responsibility for installation instructions and the second for documentation links. Select an installed agent for each, check the launch command and save.
+3. In a local Space, open your lead agent in its own tab in the cloned repository. For Codex, check the startup instructions in `hc --skill`. Ask the lead to check the setup first.
 
-After creating two profiles named API reviewer and UI reviewer, try a scoped review.
+> Read ~/.config/herdr-app/herdr-nexus/SKILL.md. List my Worker profiles and the batches in this Space. Wait for my instructions before starting Workers.
 
-> Use Herdr Nexus to dispatch two independent reviews in parallel. Have the API reviewer check the request examples in the docs and the UI reviewer check keyboard navigation. Give each a separate report path. Leave the project files unchanged. Verify the findings and record each review decision.
+Then try a read-only review in this repository.
 
-The skill guides the lead agent. The gear manages profiles and the panel displays results. The installer places the skill under the Herdr configuration directory. To enable discovery in an agent that supports skills, import [`skills/herdr-nexus/`](skills/herdr-nexus/) using that agent’s usual workflow.
+> Use Herdr Nexus to run two reviews in parallel. Have Setup reviewer compare the installation steps in README.md with the installer options. Have Link reviewer check the relative links and images in README.md. Give each a separate report path outside the repository. Leave project files unchanged. Verify both reports and record each review decision.
+
+![Example Worker profiles in Configure Workers](docs/workers.png)
+
+The screenshots show demo roles and simulated tasks. A fresh installation starts with no profiles. The interface and skill use English. Names, responsibilities and reports keep the language you enter.
+
+## How it works
+
+The lead uses the installed [skill](skills/herdr-nexus/SKILL.md) to select profiles, write briefs, dispatch tasks and review results. It stays in `master` while Workers open in `workers-01` and subsequent tabs. The panel shows progress and links to terminals and reports.
+
+Once installed, Nexus runs independently of this repository. You can give the lead the installed skill path in any project. For automatic discovery, import [skills/herdr-nexus/](skills/herdr-nexus/) using your agent’s skill manager. The installer leaves agent settings alone.
 
 ## Local data and permissions
 
-- Herdr uses `~/.config/herdr-app` by default. If you use a custom `HERDR_APP_HOME`, set it consistently for Herdr, the installer, and your lead agent.
-- Nexus stores profiles, launch arguments, batches, and reviews in `herdr-nexus/batches.sqlite3` under that directory. Profiles are shared locally. Batches belong to a Space. Closing a local Space triggers cleanup of its batch records. Keep important reports separately.
-- The helper uses `hc` to launch processes and deliver tasks. It uses `herdr-app` to place terminals. Opening a report reads the recorded local file. Use trusted commands and keep tokens out of launch arguments. Each agent uses its own credentials, permissions, network access, and billing.
+- Profiles, launch arguments, batches and reviews live in `herdr-nexus/batches.sqlite3` under the Herdr configuration directory. Projects using that directory share Worker profiles and their display order. Each Space has its own batch history.
+- Closing a local Space triggers cleanup of its batch records. Keep important reports separately. Opening a brief or report reads the file at its recorded path.
+- Nexus uses `hc` to launch Workers and send tasks and `herdr-app` to arrange terminals. Use trusted commands and keep secrets out of launch arguments and briefs. Agents use their own credentials, permissions, network access and billing.
 
-## Uninstall or upgrade
+## Upgrade and uninstall
 
-Switch to another layout or quit Herdr, then run the following commands from the source folder.
+Finish pending tasks and reviews, back up local data and close Nexus dialogs. Switch to a layout without Nexus modules, such as `main`, or quit Herdr.
+
+To upgrade, run these commands from the new release directory.
 
 ```sh
-./uninstall.sh --dry-run
-./uninstall.sh
+./install.sh --upgrade --dry-run
+./install.sh --upgrade
 ```
 
-The uninstaller moves the installed files and local edits to `herdr-nexus/backup-*/`. It keeps the database and removes only a shortcut it added that still has the original binding. For an upgrade, install the new version after uninstalling the previous one.
+The installer stops if managed files have changed. It archives the previous program and restores it if replacement fails. To roll back, run `./install.sh --rollback upgrade-NAME --dry-run` with the archive name printed during the upgrade. Repeat without `--dry-run` after checking the result. Upgrade and rollback keep your current database and preferences. Reopen Herdr if needed and select Herdr Nexus.
+
+To uninstall, remove any references to Nexus modules from other layouts first. Run `./uninstall.sh --dry-run`, then `./uninstall.sh`. This archives the program files, keeps the database and removes the optional shortcut only if the installer added it and you left it unchanged.
 
 ## Development
 
@@ -75,7 +86,9 @@ python3 -B -m unittest discover -b -s tests
 python3 -B scripts/package.py
 ```
 
-Tests use temporary databases and simulated terminal responses. The package command writes `dist/herdr-nexus.tar.gz`. For desktop checks, see [Done when](RECIPE.md#done-when).
+Tests use isolated data and simulated terminal responses. Install Node.js to include the panel tests. The build creates `dist/herdr-nexus.tar.gz`. For desktop checks, see the [Gallery checklist](RECIPE.md#done-when).
+
+To publish a release, add a matching version heading to [CHANGELOG.md](CHANGELOG.md) and push a new `vMAJOR.MINOR.PATCH` tag. GitHub Actions runs the tests and publishes the archive and its SHA-256 checksum.
 
 ## License
 

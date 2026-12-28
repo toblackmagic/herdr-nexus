@@ -2,67 +2,94 @@
 
 [English](README.md) · 简体中文
 
-为多个 Worker 分别配置职责、Agent 和启动命令，再通过配套的编排 Skill，让主会话按角色派发任务、查看交付、安排返修和验收。在同一个 [Herdr](https://herdr.dev/) Space 中，你可以从右侧任务批次面板直接跳转到对应的终端或查看报告。
+**在 [Herdr](https://herdr.dev/) 里配置一次 Worker，多个项目共用。** 为每个 Worker 设置角色、Agent 和启动命令，主会话就能按照配套的[编排技能](skills/herdr-nexus/SKILL.md)分派任务、核对报告并安排返修。
 
-![Herdr Nexus 演示窗口](preview.png)
+![Herdr Nexus 中的三个 Worker，右栏分别显示执行中、待验收和已通过的任务](preview.png)
 
-图中使用本地演示进程和模拟任务。安装时会创建空数据库。使用真实模型需要自行安装和登录相应的 Agent。
+## 主要功能
+
+- **复用角色。** 不同职责可使用不同 Agent，也可以为同一个 Agent 设置多套启动参数。
+- **并行工作。** 主会话独占一个页签，每个 Worker 页签最多容纳四个终端。
+- **按 Space 验收。** 在 **Task Batches** 面板查看任务单、报告和验收结论，或跳转到相应终端。返修会创建新批次，方便回看原报告。
+
+## 环境要求
+
+先打开一次 Herdr App，确保 PATH 中有 `herdr-app`、`hc`、Git 和带有 `sqlite3`、`fcntl` 模块的 Python 3。安装并登录要使用的编程 Agent。主会话和 Worker 需要能访问相同的本地文件路径。
+
+已在 macOS、Herdr App 0.1.21、hc 0.1.23 和 Python 3.14 上验证。Linux 尚未实机验证。
 
 ## 安装
 
-**适用环境**为本机 macOS 或 Linux。先安装 Herdr 桌面应用并打开一次，确保 `herdr-app`、`hc`、`python3` 位于 PATH。Python 需提供 `sqlite3` 和 `fcntl`。Spaces 的仓库和分支信息使用 Git。当前已在 macOS、Herdr App 0.1.21、hc 0.1.23、Python 3.14 上验证。Linux 尚待实机验证。
+Herdr 模块可以执行本地程序和读取文件。安装前请查看 [Gallery 配方](RECIPE.md)和代码。默认配置目录为 `~/.config/herdr-app`。若设置了 `HERDR_APP_HOME`，请确保 Herdr、安装器和 Agent 使用同一个绝对路径。
 
-在项目根目录阅读 [RECIPE.md](RECIPE.md) 和模块代码后执行以下命令。预检只检查路径和依赖，正式安装会让 Herdr 检查八个模块。
+从[最新发行版](https://github.com/toblackmagic/herdr-nexus/releases/latest)下载并解压 `herdr-nexus.tar.gz`，从 `cd herdr-nexus` 开始执行。也可以从第一条命令开始，克隆最新源码。
 
 ```sh
+git clone https://github.com/toblackmagic/herdr-nexus.git
+cd herdr-nexus
 ./install.sh --dry-run
 ./install.sh
 herdr-app do layout.switch --name herdr-nexus
 ```
 
-- 如果需要 macOS 的 `⌘⇧B`，首次安装时将第二条命令换成 `./install.sh --shortcut`。已有同名绑定时会保留原设置。默认安装不修改快捷键。
-- 安装目录默认是 `~/.config/herdr-app`。如果使用自定义目录，启动 Herdr、运行安装器和编排命令时需使用同一个 `HERDR_APP_HOME`。
-- 同名模块或布局已存在时，安装会停止并列出冲突项。请保留已有配置。旧版手工安装的 Nexus 不会被覆盖，也不会自动导入原来的角色或批次。
+预检会检查依赖和路径冲突。安装器会检查全部八个模块，发现目标路径已被占用时停止安装。已安装的用户请参阅[升级与卸载](#升级与卸载)。
 
-## 第一次使用
+macOS 用户可将 `./install.sh` 换成 `./install.sh --shortcut`，在 ⌘⇧B 未被占用时用它开关任务面板。默认安装保留现有快捷键。
 
-1. 点击右上角 `+` 后面的右栏图标。`Task Batches` 面板首次默认收起，之后遵循 Herdr 保存的展开状态和宽度。
-2. 点击面板右侧的齿轮打开 `Configure Workers`，为本机已安装的 Agent 添加角色名称、职责和启动命令。一个 Agent 可对应多个角色。启动命令按参数拆分，使用可执行文件或其绝对路径。
-3. 在本地 Space 中打开一个独占标签页的主会话。若使用 Codex，按本机 `hc --skill` 的指引启动。把下面的提示交给主会话，按项目需要调整工作范围。
+## 快速开始
 
-> 阅读 ~/.config/herdr-app/herdr-nexus/SKILL.md，列出当前 Space 的批次和本机 Worker 配置。先不要启动 Worker。
+1. 点击页签栏 `+` 旁的侧栏图标，打开 **Task Batches**。面板首次默认收起，之后会记住宽度和展开状态。
+2. 点击齿轮进入 **Configure Workers**。添加 **Setup reviewer** 和 **Link reviewer** 两个角色，职责分别填写检查安装说明和检查文档链接。为每个角色选择已安装的 Agent，核对启动命令并保存。
+3. 在本机 Space 中为主会话单独打开一个页签，在刚克隆的仓库里启动主 Agent。使用 Codex 时可先查看 `hc --skill` 的启动说明。先让主会话核对配置。
 
-确认角色和任务范围后，可以继续指定工作。
+> 阅读 ~/.config/herdr-app/herdr-nexus/SKILL.md，列出我的 Worker 配置和当前 Space 的批次。等待我的指示，先不要启动 Worker。
 
-> 用 Herdr Nexus 派发一个只读审查批次，检查这个项目的安装说明。Worker 只写独立报告，不修改项目文件。收回报告后核对结果并登记验收结论。
+接着可以在本仓库试一次只读审查。
 
-主会话执行派发、登记回执和验收。右栏负责查看进度、打开任务单或报告、跳转到终端。齿轮负责管理 Worker 配置。详见 [英文编排说明](skills/herdr-nexus/SKILL.md)。
+> 用 Herdr Nexus 并行派发两项审查。请 Setup reviewer 对照安装器选项检查 README.md 的安装步骤，请 Link reviewer 检查 README.md 中的相对链接和图片。为每个角色指定独立的仓库外报告路径，保持项目文件不变。核对两份报告，分别登记验收结论。
 
-![Worker 配置窗口](docs/workers.png)
+![Configure Workers 中的示例角色](docs/workers.png)
 
-## 文件与访问范围
+截图使用演示角色和模拟任务。全新安装后角色列表为空。界面和编排技能使用英文，角色名称、职责和报告保留你输入的语言。
 
-- 安装器复制 `layouts/herdr-nexus.*`、八个 `mods/nexus-*` 模块、编排说明和来源声明。它不会在其他 Agent 的全局目录中安装技能。若要自动发现技能，可按所用 Agent 的说明导入 `skills/herdr-nexus/`。
-- Worker 角色、启动参数、批次和验收记录存放在 `$HERDR_APP_HOME/herdr-nexus/batches.sqlite3`。角色在本机共享，批次按 Space 展示。关闭本机 Space 后，Agents 模块会核对并清理对应批次。重要报告请另行保存。
-- 查看任务单或报告时会根据记录读取本机文件。编排使用 `hc` 启动命令并发送任务，使用 `herdr-app` 调整标签页和分屏。只配置受信任的命令。密钥和令牌应由 Agent 自己管理，避免写入启动参数或任务单。
-- 主会话与 Worker 需要能读取相同的绝对路径。当前编排针对本机终端。Agent 自身的网络访问、计费、权限审批取决于该程序和用户配置。
+## 工作方式
 
-## 卸载和更新
+主会话按照已安装的[编排技能](skills/herdr-nexus/SKILL.md)选择角色、编写任务单、派发任务并验收。主会话留在 `master` 页签，Worker 从 `workers-01` 开始分组。右侧面板显示进度，并提供终端和报告入口。
 
-先切换到其他布局，或退出 Herdr。再在本项目根目录运行以下命令。
+安装完成后，Nexus 可以脱离源码仓库运行。任何项目的主会话都能读取已安装的技能文件。若需要自动发现技能，可用 Agent 的技能管理工具导入 [skills/herdr-nexus/](skills/herdr-nexus/)。安装器不会修改 Agent 设置。
+
+## 本地数据与权限
+
+- 角色、启动参数、批次及验收记录保存在 Herdr 配置目录下的 `herdr-nexus/batches.sqlite3`。使用同一配置目录的项目共用 Worker 配置和显示顺序。每个 Space 有独立的批次历史。
+- 关闭本地 Space 会触发对应批次记录的清理。重要报告请另行保存。打开任务单或报告时，面板会读取记录路径上的本地文件。
+- Nexus 通过 `hc` 启动 Worker 并发送任务，通过 `herdr-app` 布置终端。只使用可信命令，避免把密钥写入启动参数或任务单。凭据、权限、网络访问和费用由各 Agent 及其配置决定。
+
+## 升级与卸载
+
+先完成在途任务和验收，备份本地数据并关闭 Nexus 弹窗。切换到不使用 Nexus 模块的布局（如 `main`），或退出 Herdr。
+
+升级时，在新版本目录执行以下命令。
 
 ```sh
-./uninstall.sh --dry-run
-./uninstall.sh
+./install.sh --upgrade --dry-run
+./install.sh --upgrade
 ```
 
-卸载器仅处理带有本安装器记录的版本。原模块、布局和本地修改会移至 `herdr-nexus/backup-*/`，数据库保留在原处。安装器添加且用户未修改的快捷键会被移除。更新时，卸载后在新版本目录重新安装即可。
+安装器发现受管理的文件有改动时会停止。替换前会归档原程序，替换失败时恢复。需要回滚时，将 `upgrade-NAME` 换成升级输出的归档目录名，执行 `./install.sh --rollback upgrade-NAME --dry-run`，核对后去掉 `--dry-run` 再执行。升级和回滚都会保留当前数据库和偏好。完成后打开 Herdr，重新选择 Herdr Nexus。
 
-## 验证
+卸载前先解除其他布局对 Nexus 模块的引用。执行 `./uninstall.sh --dry-run`，确认后运行 `./uninstall.sh`。卸载会归档程序文件，保留数据库，只移除由安装器添加且你未改动的快捷键。
+
+## 开发
 
 ```sh
 python3 -B -m unittest discover -b -s tests
-herdr-app status
+python3 -B scripts/package.py
 ```
 
-自动化测试使用隔离数据库和模拟终端响应。验证实际界面时，在 Herdr 打开 Nexus，按 [RECIPE.md 的验收清单](RECIPE.md#done-when) 检查。执行 `python3 -B scripts/package.py` 可在 `dist/` 生成独立安装包。项目采用 [Apache 2.0](LICENSE) 许可。上游代码和图标来源见 [NOTICE.md](NOTICE.md)。
+测试使用隔离数据和模拟终端响应。安装 Node.js 可一并运行面板测试。打包命令生成 `dist/herdr-nexus.tar.gz`。实机验证步骤见 [Gallery 验收清单](RECIPE.md#done-when)。
+
+发布时先在 [CHANGELOG.md](CHANGELOG.md) 添加对应的版本标题，再推送新的 `v主版本.次版本.修订号` 标签。GitHub Actions 会运行测试并发布安装包和 SHA-256 校验文件。
+
+## 许可
+
+[Apache License 2.0](LICENSE)。上游代码和图标来源见 [NOTICE.md](NOTICE.md)。

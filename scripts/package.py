@@ -2,31 +2,29 @@
 from pathlib import Path
 import tarfile
 
-from manage import LAYOUT, MODS, NOTICES, PREVIEW, ROOT
+if __package__:
+    from . import manage
+else:
+    import manage
 
 
 def sources():
-    yield from (LAYOUT, PREVIEW, *NOTICES)
-    for name in ("README.md", "README.zh-CN.md", "RECIPE.md", "preview.png", "docs/workers.png", "install.sh",
-                 "uninstall.sh", "scripts/manage.py", "scripts/package.py", "skills/herdr-nexus/SKILL.md",
-                 "tests/test_batches.py", "tests/test_install.py", "mods/nexus-orchestrate/batches.py"):
+    for src, _ in manage.source_files():
+        yield src
+    for name in ("README.md", "README.zh-CN.md", "RECIPE.md", "CHANGELOG.md", "preview.png", "docs/workers.png", "install.sh",
+                 "uninstall.sh", "scripts/manage.py", "scripts/package.py",
+                 "tests/test_batches.py", "tests/test_install.py", "tests/test_panel.js"):
         yield Path(name)
-    for name in MODS:
-        folder = Path("mods") / name
-        yield folder / "main.js"
-        yield folder / "mod.json"
-        for asset in sorted((ROOT / folder).glob("*.svg")):
-            yield folder / asset.name
 
 
 def build():
-    output = ROOT / "dist/herdr-nexus.tar.gz"
+    output = manage.ROOT / "dist/herdr-nexus.tar.gz"
     output.parent.mkdir(exist_ok=True)
     temporary = output.with_suffix(".tmp")
     try:
         with tarfile.open(temporary, "w:gz", dereference=True) as archive:
             for rel in sources():
-                path = ROOT / rel
+                path = manage.ROOT / rel
                 if not path.is_file() or path.resolve() != path:
                     raise ValueError(f"Expected a regular source file at {rel}")
                 info = archive.gettarinfo(str(path), "herdr-nexus/" + rel.as_posix())
