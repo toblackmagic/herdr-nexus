@@ -193,10 +193,8 @@ export default class WorkerSettings extends View {
     const t = theme();
     const c = palette();
     const body = v_flex().id(this.editing ? "settings-form" : "settings-scroll")
-      .overflow_y_scrollbar().flex_1().p(inset).gap(gap)
-      .when(!this.editing, el => el.track_scroll(this.scroll)
-        .on_window_mouse_move((e,cx) => this.track(e,cx))
-        .on_window_mouse_up("left", (e,cx) => this.drop(e,cx)));
+      .overflow_y_scrollbar().flex_1().min_h(0).p(inset).gap(gap)
+      .when(!this.editing, el => el.track_scroll(this.scroll));
     const footer = h_flex().flex_none().items_center().gap(8).px(16).py(12).border_t(1).border_color(t.border).justify_end();
     if (this.editing) {
       body.child(this.field("name")).child(this.field("duty"));
@@ -251,11 +249,16 @@ export default class WorkerSettings extends View {
         + (this.rows.length > 1 ? "  ·  Drag to reorder" : "")))
         .child(this.action("+ Add Worker", "new", cx => this.edit(null,cx), true));
     }
+    // The scroll element's event bounds move with its content. Listen on the fixed viewport.
+    const viewport = v_flex().id("settings-viewport").flex_1().min_h(0).child(body)
+      .when(!this.editing, el => el
+        .on_window_mouse_move((e,cx) => this.track(e,cx))
+        .on_window_mouse_up("left", (e,cx) => this.drop(e,cx)));
     return v_flex().size_full().bg(t.popover).text_color(t.foreground).text_size(13)
       .child(h_flex().flex_none().px(16).py(13).gap(10).items_center().relative().child(headerFill(c.header)).border_b(1).border_color(c.edge)
         .child(svg("icons/agent.svg").size(22).text_color(c.accent))
         .child(div().flex_1().text_size(17).font_semibold().child(this.editing ? (this.row ? "Edit Worker" : "Add Worker") : "Configure Workers"))
         .child(this.action("Close","close", () => closeOverlay(props().overlay))))
-      .child(body).when(Boolean(this.error), el => el.child(div().px(16).text_color(t.blocked).child(this.error))).child(footer);
+      .child(viewport).when(Boolean(this.error), el => el.child(div().px(16).text_color(t.blocked).child(this.error))).child(footer);
   }
 }

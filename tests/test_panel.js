@@ -47,3 +47,63 @@ saved = Object.freeze(["b", "removed", "a"]);
 assert.deepEqual(ids("a", "z", "b", "c"), ["b", "a", "z", "c"]);
 saved = ["c"];
 assert.deepEqual(ids("a", "b", "c"), ["c", "a", "b"]);
+
+// GPUI reports window mouse events relative to the element listening for them.
+// The element with the scrollbar moves up by the scroll offset.
+let release;
+const offset = 736;
+function element() {
+  let scrolls = false;
+  const builder = new Proxy({}, {
+    get(_, method) {
+      if (method === "when") return (condition, branch) => condition ? branch(builder) : builder;
+      if (method === "overflow_y_scrollbar") return () => {
+        scrolls = true;
+        return builder;
+      };
+      if (method === "on_window_mouse_up") return (_, handler) => {
+        release = (y, cx) => handler({ local_position: { x: 35, y: y + (scrolls ? offset : 0) } }, cx);
+        return builder;
+      };
+      return () => builder;
+    }
+  });
+  return builder;
+}
+
+const workers = vm.runInNewContext(settings + "\nnew WorkerSettings()", {
+  View: class {},
+  Background: { linear_gradient() {} },
+  PathBuilder: { fill: element },
+  window: { paint_path: element },
+  div: element,
+  v_flex: element,
+  h_flex: element,
+  svg: element,
+  settings: () => ({ zoom: 1 }),
+  theme: () => ({}),
+  setShared(key, order) {
+    assert.equal(key, "nexus-dispatch.profileOrder");
+    saved = Array.from(order);
+  }
+});
+workers.scroll = {
+  offset: () => ({ x: 0, y: offset }),
+  viewport_size: () => ({ width: 538, height: 406 })
+};
+const initialOrder = Array.from({ length: 10 }, (_, i) => String(i));
+workers.rows = initialOrder.map(id => ({ id }));
+workers.agents = [];
+workers.render();
+
+const cx = { notify() {} };
+workers.drag = { from: 9, over: 9 };
+release(242, cx);
+assert.deepEqual(saved, [...initialOrder.slice(0, 8), "9", "8"]);
+workers.drag = { from: 8, over: 8 };
+release(356, cx);
+assert.deepEqual(saved, initialOrder);
+workers.drag = { from: 9, over: 9 };
+release(420, cx);
+assert.equal(workers.drag, null);
+assert.deepEqual(saved, initialOrder);
