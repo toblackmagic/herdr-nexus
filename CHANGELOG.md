@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.0 (2026-12-30)
+
+- Task Batches now shares a resizable right sidebar with Files and Changes. All three buttons show an icon and label. Click the highlighted button again to close the sidebar.
+- Each Space remembers which right sidebar panel it last showed or whether it was closed.
+- Retire the optional ⌘⇧B shortcut. Upgrading removes the original binding when it was installed by Nexus and is unchanged.
+- Fix Worker profile reordering after scrolling the list.
+
 ## v0.1.0 (2026-12-29)
 
 Configure Worker profiles once, run parallel reviews across local projects and follow each batch in its Herdr Space.

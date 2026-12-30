@@ -40,27 +40,23 @@ def verify_home(home):
         raise ValueError(f"Expected a regular database file at {home / LEDGER}")
 
 
-def shortcut(home, remove=False):
-    """Return a compare-and-swap edit for the optional macOS binding."""
+def remove_legacy_shortcut(home):
+    """Return a compare-and-swap edit for the original installer binding."""
     path = home / "keys.json"
+    if not path.exists():
+        return None
     if path.is_symlink() or not path.is_file():
-        raise ValueError("Open Herdr first. The shortcut option requires a regular keys.json file.")
+        raise ValueError("Expected a regular keys.json file to remove the old Nexus shortcut.")
     before = path.read_bytes()
     config = json.loads(before)
     if not isinstance(config, dict) or not isinstance(config.get(SECTION, {}), dict):
         raise ValueError("Unexpected keys.json structure.")
-    group = config.setdefault(SECTION, {})
-    if remove:
-        if group.get(KEY) != BINDING:
-            return None  # the user changed or removed it
-        del group[KEY]
-        if not group:
-            del config[SECTION]
-    else:
-        if any(KEY in config.get(section, {}) for section in (SECTION, "global", "terminal")):
-            print(f"Keeping the existing binding for {KEY}.")
-            return None
-        group[KEY] = BINDING
+    group = config.get(SECTION, {})
+    if group.get(KEY) != BINDING:
+        return None  # the user changed or removed it
+    del group[KEY]
+    if not group:
+        del config[SECTION]
     after = (json.dumps(config, indent=2, ensure_ascii=False) + "\n").encode()
     return path, before, after
 
@@ -191,7 +187,7 @@ def require_inactive(home):
         raise ValueError("Close Nexus dialogs and switch to a layout without Nexus modules, or quit Herdr.")
 
 
-def stage_files(stage, binding, files, source, restored):
+def stage_files(stage, files, source, restored):
     if restored is not None:
         for slot in SLOTS:
             src, dst = source / slot, stage / slot
@@ -210,11 +206,11 @@ def stage_files(stage, binding, files, source, restored):
     check_mods(stage)
     if fingerprints(stage) != digests:
         raise ValueError("Files changed during module checks.")
-    (stage / MARKER).write_text(json.dumps({"package": "herdr-nexus", "shortcut": binding,
+    (stage / MARKER).write_text(json.dumps({"package": "herdr-nexus", "shortcut": False,
                                             "files": digests}, indent=2, sort_keys=True) + "\n")
 
 
-def replace_installation(home, stage, old):
+def replace_installation(home, stage, old, edit):
     require_inactive(home)
     if installation(home, verify=True) != old:
         raise ValueError("Installation record changed. Run the preflight again.")
@@ -228,7 +224,7 @@ def replace_installation(home, stage, old):
     try:
         if installation(archive, verify=True) != old:
             raise ValueError("Installation record changed during archiving.")
-        move_slots(stage, home, SLOTS, None)
+        move_slots(stage, home, SLOTS, edit)
     except BaseException:
         move_slots(archive, home, SLOTS, None)
         raise
@@ -252,7 +248,7 @@ def install(home, args):
             raise ValueError(f"Install {exe} and add it to PATH.")
     if os.name != "posix":
         raise ValueError("Herdr Nexus requires a local POSIX environment.")
-    edit = shortcut(home) if args.shortcut else None
+    edit = remove_legacy_shortcut(home) if old and old["shortcut"] else None
     files = source = restored = None
     if rollback is not None:
         if not rollback.startswith("upgrade-") or Path(rollback).name != rollback:
@@ -274,13 +270,12 @@ def install(home, args):
     (home / STATE).mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=home / STATE) as tmp:
         stage = Path(tmp)
-        binding = old["shortcut"] if old else edit is not None
-        stage_files(stage, binding, files, source, restored)
+        stage_files(stage, files, source, restored)
         verify_home(home)
         if replacing:
-            replace_installation(home, stage, old)
+            replace_installation(home, stage, old, edit)
         else:
-            move_slots(stage, home, SLOTS, edit)
+            move_slots(stage, home, SLOTS, None)
     print(f"Herdr Nexus installed. Skill available at {home / SKILL}")
     print("To activate the layout, run herdr-app do layout.switch --name herdr-nexus")
 
@@ -292,7 +287,7 @@ def uninstall(home, args):
     if dependents:
         raise ValueError("These layouts still use Nexus modules. Update or archive them before uninstalling.\n"
                          + "\n".join(sorted(dependents)))
-    edit = shortcut(home, remove=True) if record.get("shortcut") and (home / "keys.json").exists() else None
+    edit = remove_legacy_shortcut(home) if record["shortcut"] else None
     slots = [rel for rel in reversed(SLOTS) if os.path.lexists(home / rel)]
     if args.dry_run:
         print(f"Would archive {len(slots)} items and keep the database.")
@@ -310,7 +305,6 @@ if __name__ == "__main__":
                                 description="Install Herdr Nexus in the Herdr configuration directory.")
     setup.add_argument("--dry-run", action="store_true", help="check paths, dependencies and conflicts without writing files")
     mode = setup.add_mutually_exclusive_group()
-    mode.add_argument("--shortcut", action="store_true", help="add Cmd+Shift+B on first install if available (macOS)")
     mode.add_argument("--upgrade", action="store_true", help="verify and replace program files, keeping data and preferences")
     mode.add_argument("--rollback", metavar="upgrade-NAME", help="restore archived program files, keeping current data")
     remove = commands.add_parser("uninstall", prog="./uninstall.sh", allow_abbrev=False,

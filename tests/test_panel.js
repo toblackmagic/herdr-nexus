@@ -106,4 +106,94 @@ assert.deepEqual(saved, initialOrder);
 workers.drag = { from: 9, over: 9 };
 release(420, cx);
 assert.equal(workers.drag, null);
+
+// Drive the tab-bar buttons against the installed layout and saved choices.
+const layout = JSON.parse(fs.readFileSync(require.resolve("../layouts/herdr-nexus.json"), "utf8"));
+const workBody = layout.children.find(node => node.id === "work").children.find(node => node.id === "work-body");
+assert.deepEqual(workBody.children.map(node => node.id), ["main", "panel"]);
+const sidebar = workBody.children[1];
+const stack = sidebar.children[0];
+assert.equal(stack.type, "stack");
+assert.deepEqual(stack.children.map(node => node.id), ["files", "changes", "workers"]);
+
+const buttons = new Map();
+function tabElement() {
+  const item = {};
+  const builder = new Proxy({}, {
+    get(_, method) {
+      switch (method) {
+        case "id": return id => { if (id.startsWith("panel-")) buttons.set(id, item); return builder; };
+        case "bg": return color => { item.background = color; return builder; };
+        case "child": return child => { if (typeof child === "string") item.label = child; return builder; };
+        case "on_click": return callback => { item.click = callback; return builder; };
+        case "when": return (condition, branch) => condition ? branch(builder) : builder;
+        default: return () => builder;
+      }
+    }
+  });
+  return builder;
+}
+
+let activeSpace = "space-a";
+let enabledPanels = ["files", "changes"];
+const storage = new Map();
+const tabsSource = fs.readFileSync(require.resolve("../mods/nexus-tabs/main.js"), "utf8")
+  .replace(/^import .*$/gm, "").replace("export default class", "class");
+const tabs = vm.runInNewContext(tabsSource + "\nnew Tabs()", {
+  View: class {},
+  div: tabElement,
+  h_flex: tabElement,
+  svg: tabElement,
+  theme: () => ({}),
+  settings: () => ({ dark: true }),
+  window: () => ({}),
+  layout: () => layout,
+  spaces: () => [{ id: activeSpace, active: true, tabs: [] }],
+  shared: () => enabledPanels,
+  ScrollHandle: { new: () => ({}) },
+  localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+  run(command, args) {
+    if (command === "layout.select") {
+      assert.equal(args.stack, stack.id);
+      stack.active = args.child;
+    } else {
+      assert(["layout.hide", "layout.show"].includes(command));
+      assert.equal(args.id, sidebar.id);
+      sidebar.hidden = command === "layout.hide";
+    }
+  }
+});
+function drawTabs() {
+  buttons.clear();
+  tabs.render();
+}
+function clickPanel(id) {
+  buttons.get(`panel-${id}`).click();
+  drawTabs();
+}
+tabs.init();
+drawTabs();
+assert.equal(sidebar.hidden, true);
+assert.deepEqual([...buttons.values()].map(item => item.label), ["Task Batches", "Files", "Changes"]);
+for (const id of ["workers", "files", "changes"]) {
+  clickPanel(id);
+  assert.equal(sidebar.hidden, false);
+  assert.equal(stack.active, id);
+  const selected = buttons.get(`panel-${id}`).background;
+  assert.deepEqual([...buttons].filter(([, item]) => item.background === selected).map(([id]) => id), [`panel-${id}`]);
+}
+clickPanel("changes");
+assert.equal(sidebar.hidden, true);
+clickPanel("workers");
+activeSpace = "space-b";
+drawTabs();
+assert.equal(sidebar.hidden, true);
+clickPanel("files");
+activeSpace = "space-a";
+drawTabs();
+assert.equal(sidebar.hidden, false);
+assert.equal(stack.active, "workers");
+enabledPanels = [];
+drawTabs();
+assert.deepEqual([...buttons.keys()], ["panel-workers"]);
 assert.deepEqual(saved, initialOrder);

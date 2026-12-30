@@ -34,11 +34,9 @@ herdr-app do layout.switch --name herdr-nexus
 
 预检会检查依赖和路径冲突。安装器会检查全部八个模块，发现目标路径已被占用时停止安装。已安装的用户请参阅[升级与卸载](#升级与卸载)。
 
-macOS 用户可将 `./install.sh` 换成 `./install.sh --shortcut`，在 ⌘⇧B 未被占用时用它开关任务面板。默认安装保留现有快捷键。
-
 ## 快速开始
 
-1. 点击页签栏 `+` 旁的侧栏图标，打开 **Task Batches**。面板首次默认收起，之后会记住宽度和展开状态。
+1. 点击页签栏的 **Task Batches**。它与 **Files**、**Changes** 共用右侧栏，再点一次当前按钮即可关闭。右栏共用一个宽度，并按 Space 记住所选面板。
 2. 点击齿轮进入 **Configure Workers**。添加 **Setup reviewer** 和 **Link reviewer** 两个角色，职责分别填写检查安装说明和检查文档链接。为每个角色选择已安装的 Agent，核对启动命令并保存。
 3. 在本机 Space 中为主会话单独打开一个页签，在刚克隆的仓库里启动主 Agent。使用 Codex 时可先查看 `hc --skill` 的启动说明。先让主会话核对配置。
 
@@ -77,7 +75,9 @@ macOS 用户可将 `./install.sh` 换成 `./install.sh --shortcut`，在 ⌘⇧B
 
 安装器发现受管理的文件有改动时会停止。替换前会归档原程序，替换失败时恢复。需要回滚时，将 `upgrade-NAME` 换成升级输出的归档目录名，执行 `./install.sh --rollback upgrade-NAME --dry-run`，核对后去掉 `--dry-run` 再执行。升级和回滚都会保留当前数据库和偏好。完成后打开 Herdr，重新选择 Herdr Nexus。
 
-卸载前先解除其他布局对 Nexus 模块的引用。执行 `./uninstall.sh --dry-run`，确认后运行 `./uninstall.sh`。卸载会归档程序文件，保留数据库，只移除由安装器添加且你未改动的快捷键。
+0.2.0 移除了可选的 ⌘⇧B 快捷键。升级会清理由安装器添加且你未改动的旧绑定。若你曾手动添加，请在 `keys.json` 的 `layout:herdr-nexus` 中删除指向 `workers-panel` 的 `cmd-shift-b` 条目。
+
+卸载前先解除其他布局对 Nexus 模块的引用。执行 `./uninstall.sh --dry-run`，确认后运行 `./uninstall.sh`。卸载会归档程序文件并保留数据库。
 
 ## 开发
 

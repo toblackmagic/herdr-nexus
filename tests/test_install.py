@@ -25,7 +25,7 @@ class PanelTest(unittest.TestCase):
 
 class DistributionTest(unittest.TestCase):
     def test_help_only_lists_supported_options(self):
-        for name, options in (("install", {"--dry-run", "--shortcut", "--upgrade", "--rollback"}),
+        for name, options in (("install", {"--dry-run", "--upgrade", "--rollback"}),
                               ("uninstall", {"--dry-run"})):
             script = manage.ROOT / (name + ".sh")
             help_text = subprocess.check_output([script, "--help"], text=True)
@@ -82,7 +82,7 @@ class InstallationTest(unittest.TestCase):
         self.home.mkdir()
         self.keys = self.home / "keys.json"
         self.keys.write_text('{"global":{"ctrl-shift-p":"app.palette"}}')
-        self.args = argparse.Namespace(shortcut=True, dry_run=False, upgrade=False, rollback=None)
+        self.args = argparse.Namespace(dry_run=False, upgrade=False, rollback=None)
         # CI does not need Herdr, an installed Agent or a real desktop session.
         for stub in (patch.object(manage, "check_mods"),
                      patch.object(manage.shutil, "which", return_value="/mock/bin"),
@@ -95,13 +95,21 @@ class InstallationTest(unittest.TestCase):
         manage.install(self.home, self.args)
 
     def upgrading(self):
-        self.args.shortcut = False
         self.args.upgrade = True
 
+    def legacy_shortcut(self):
+        record = manage.installation(self.home, verify=True)
+        record["shortcut"] = True
+        (self.home / manage.MARKER).write_text(json.dumps(record))
+        config = json.loads(self.keys.read_text())
+        config.setdefault(manage.SECTION, {})[manage.KEY] = manage.BINDING
+        self.keys.write_text(json.dumps(config))
+        return record
+
     def test_install_is_self_contained_and_reversible(self):
-        original = json.loads(self.keys.read_text())
+        original = self.keys.read_bytes()
         self.install()
-        self.assertEqual(json.loads(self.keys.read_text())[manage.SECTION][manage.KEY], manage.BINDING)
+        self.assertEqual(self.keys.read_bytes(), original)
         for slot in manage.SLOTS:
             self.assertTrue((self.home / slot).exists())
         for item in self.home.rglob("*"):
@@ -111,7 +119,7 @@ class InstallationTest(unittest.TestCase):
         data.write_bytes(b"preserve me")
         (self.home / "mods/nexus-tabs/local.js").write_text("user modification")
         manage.uninstall(self.home, self.args)
-        self.assertEqual(json.loads(self.keys.read_text()), original)
+        self.assertEqual(self.keys.read_bytes(), original)
         self.assertEqual(data.read_bytes(), b"preserve me")
         self.assertEqual(next(self.home.glob("herdr-nexus/backup-*/mods/nexus-tabs/local.js")).read_text(),
                          "user modification")
@@ -149,23 +157,60 @@ class InstallationTest(unittest.TestCase):
             self.install()
         self.assertFalse(any((self.home / item).exists() for item in manage.SLOTS))
 
-    def test_keep_conflicting_key_and_later_user_edits(self):
-        existing = {manage.SECTION: {manage.KEY: "tab.new"}}
-        self.keys.write_text(json.dumps(existing))
+    def test_upgrade_keeps_a_user_owned_legacy_shortcut(self):
+        self.keys.write_text(json.dumps({manage.SECTION: {manage.KEY: manage.BINDING}}))
+        before = self.keys.read_bytes()
+        self.install()
+        self.upgrading()
         self.install()
         manage.uninstall(self.home, self.args)
-        self.assertEqual(json.loads(self.keys.read_text()), existing)
-        self.keys.write_text("{}")
-        self.install()
-        self.keys.write_text(json.dumps(existing))
-        manage.uninstall(self.home, self.args)
-        self.assertEqual(json.loads(self.keys.read_text()), existing)
+        self.assertEqual(self.keys.read_bytes(), before)
 
-    def test_rollback_if_keys_change_during_setup(self):
+    def test_upgrade_keeps_an_installer_shortcut_that_the_user_changed(self):
+        self.install()
+        self.legacy_shortcut()
+        self.keys.write_text(json.dumps({manage.SECTION: {manage.KEY: "tab.new"}}))
+        before = self.keys.read_bytes()
+        self.upgrading()
+        self.install()
+        self.assertEqual(self.keys.read_bytes(), before)
+        self.assertFalse(manage.installation(self.home, verify=True)["shortcut"])
+
+    def test_upgrade_removes_only_the_installed_legacy_shortcut(self):
+        self.install()
+        original = self.legacy_shortcut()
+        config = json.loads(self.keys.read_text())
+        config["layout:main-workers"] = {manage.KEY: manage.BINDING}
+        config[manage.SECTION]["cmd-shift-y"] = "tab.new"
+        self.keys.write_text(json.dumps(config))
+        del config[manage.SECTION][manage.KEY]
+        self.upgrading()
+        self.install()
+        self.assertEqual(json.loads(self.keys.read_text()), config)
+        self.assertFalse(manage.installation(self.home, verify=True)["shortcut"])
+        archive = next((self.home / manage.STATE).glob("upgrade-*"))
+        self.assertEqual(manage.installation(archive, verify=True), original)
+        self.args.upgrade = False
+        self.args.rollback = archive.name
+        self.install()
+        self.assertEqual(json.loads(self.keys.read_text()), config)
+        self.assertFalse(manage.installation(self.home, verify=True)["shortcut"])
+
+    def test_uninstall_removes_an_installed_legacy_shortcut(self):
+        original = json.loads(self.keys.read_text())
+        self.install()
+        self.legacy_shortcut()
+        manage.uninstall(self.home, self.args)
+        self.assertEqual(json.loads(self.keys.read_text()), original)
+
+    def test_rollback_if_keys_change_during_upgrade(self):
+        self.install()
+        original = self.legacy_shortcut()
+        self.upgrading()
         manage.check_mods.side_effect = lambda stage: self.keys.write_text('{"terminal":{}}')
         with self.assertRaises(ValueError):
             self.install()
-        self.assertFalse(any((self.home / item).exists() for item in manage.SLOTS))
+        self.assertEqual(manage.installation(self.home, verify=True), original)
         self.assertEqual(json.loads(self.keys.read_text()), {"terminal": {}})
 
     def test_no_symlink_escape(self):
@@ -190,7 +235,6 @@ class InstallationTest(unittest.TestCase):
 
     def test_first_run_starts_empty_and_leaves_unrelated_files_alone(self):
         self.keys.unlink()
-        self.args.shortcut = False
         other = self.home / "other.sqlite3"
         other.write_bytes(b"another app's database")
         self.install()
@@ -273,7 +317,7 @@ class InstallationTest(unittest.TestCase):
         self.assertEqual(shared.read_bytes(), b'{"sidebar.width":265}')
         self.assertEqual(editor.read_bytes(), b"my editor config")
         self.assertEqual(keys, self.keys.read_bytes())
-        self.assertTrue(original["shortcut"])
+        self.assertFalse(original["shortcut"])
         self.assertEqual(manage.installation(archive, verify=True), original)
 
     def test_upgrade_fails_closed_on_local_changes_and_missing_hashes(self):

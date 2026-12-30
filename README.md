@@ -34,11 +34,9 @@ herdr-app do layout.switch --name herdr-nexus
 
 The preflight checks dependencies and conflicts. The installer checks all eight modules and stops if a destination is already in use. For an existing installation, see [Upgrade and uninstall](#upgrade-and-uninstall).
 
-On macOS, replace `./install.sh` with `./install.sh --shortcut` to add ⌘⇧B for the panel if available. The default install leaves shortcuts unchanged.
-
 ## Quick start
 
-1. Open **Task Batches** with the sidebar icon beside `+`. The panel starts collapsed and remembers its width and visibility.
+1. Click **Task Batches** in the tab bar. It shares a right sidebar with **Files** and **Changes**. Click the active button again to close the sidebar. The sidebar shares one width across Spaces and remembers each Space’s selected panel.
 2. Click the gear to **Configure Workers**. Add two roles called **Setup reviewer** and **Link reviewer**. Give the first responsibility for installation instructions and the second for documentation links. Select an installed agent for each, check the launch command and save.
 3. In a local Space, open your lead agent in its own tab in the cloned repository. For Codex, check the startup instructions in `hc --skill`. Ask the lead to check the setup first.
 
@@ -77,7 +75,9 @@ To upgrade, run these commands from the new release directory.
 
 The installer stops if managed files have changed. It archives the previous program and restores it if replacement fails. To roll back, run `./install.sh --rollback upgrade-NAME --dry-run` with the archive name printed during the upgrade. Repeat without `--dry-run` after checking the result. Upgrade and rollback keep your current database and preferences. Reopen Herdr if needed and select Herdr Nexus.
 
-To uninstall, remove any references to Nexus modules from other layouts first. Run `./uninstall.sh --dry-run`, then `./uninstall.sh`. This archives the program files, keeps the database and removes the optional shortcut only if the installer added it and you left it unchanged.
+Version 0.2.0 retires the optional ⌘⇧B shortcut. Upgrade removes the old binding if the installer added it and you left it unchanged. If you added it by hand, remove the `cmd-shift-b` entry for `workers-panel` from `layout:herdr-nexus` in `keys.json`.
+
+To uninstall, remove any references to Nexus modules from other layouts first. Run `./uninstall.sh --dry-run`, then `./uninstall.sh`. This archives the program files and keeps the database.
 
 ## Development
 

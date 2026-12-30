@@ -118,33 +118,6 @@
               }
             },
             {
-              "id": "workers-panel",
-              "type": "column",
-              "children": [
-                {
-                  "id": "workers",
-                  "type": "block",
-                  "content": {
-                    "mod": "nexus-orchestrate",
-                    "props": {
-                      "title": "Task Batches",
-                      "header": "nexus"
-                    }
-                  }
-                }
-              ],
-              "size": {
-                "px": 288
-              },
-              "min": 200,
-              "max": 520,
-              "hidden": true,
-              "divider": {
-                "width": 1,
-                "color": "border"
-              }
-            },
-            {
               "id": "panel",
               "type": "column",
               "children": [
@@ -164,6 +137,17 @@
                       "type": "block",
                       "content": {
                         "mod": "changes"
+                      }
+                    },
+                    {
+                      "id": "workers",
+                      "type": "block",
+                      "content": {
+                        "mod": "nexus-orchestrate",
+                        "props": {
+                          "title": "Task Batches",
+                          "header": "nexus"
+                        }
                       }
                     }
                   ],

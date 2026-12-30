@@ -152,8 +152,9 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    const workersPanel = find(root, "workers-panel");
-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
+    const batches = body?.children?.find(child => child.id === "workers");
+    const enabled = [...(shared("workspace.panels") ?? ["files", "changes"])];
+    if (batches) enabled.push(batches.id);
     this.syncPanel(space, panel, body, enabled);
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
@@ -172,15 +173,8 @@ export default class Tabs extends View {
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
-      .when(Boolean(workersPanel), el => {
-        const title = find(workersPanel, "workers")?.content?.props?.title ?? "Task Batches";
-        const hint = (workersPanel.hidden ? "Show " : "Hide ") + title;
-        return el.child(button("panel-workers", svg("mods/nexus-tabs/sidebar-right.svg").size(15),
-          () => run("layout.toggle", { id: workersPanel.id }))
-          .text_color(workersPanel.hidden ? t.muted : t.accent)
-          .when(!workersPanel.hidden, b => b.bg(t.selected))
-          .cursor_pointer().accessibility_label(hint).tooltip(hint));
-      })
+      .when(Boolean(batches), el => el.child(panelButton(batches.id,
+        batches.content?.props?.title ?? "Task Batches", "mods/nexus-workspace-chrome/layers.svg")))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/nexus-tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
