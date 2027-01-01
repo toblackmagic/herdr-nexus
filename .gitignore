@@ -21,3 +21,4 @@ __pycache__/
 /window*.json
 /installed.json
 /seen.json
+.plan/
