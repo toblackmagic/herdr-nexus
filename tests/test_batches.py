@@ -1,9 +1,11 @@
 """Run the public batch commands against an isolated ledger and controlled core replies."""
+import base64
 from contextlib import closing, redirect_stdout
 import copy
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -139,6 +141,25 @@ with batches.dispatch_slot():
             self.assertTrue(all(b - a >= .119 for a, b in zip(times, times[1:])), times)
 
 
+class WorkerPathTest(unittest.TestCase):
+    def test_decodes_long_path_before_merging_caller_tools(self):
+        core = [f"/opt/tool-{i}/bin" for i in range(24)] + ["/工具", "/bin"]
+        raw = os.pathsep.join(core + ["/bin"]) + "\n"
+        payload = base64.b64encode(os.fsencode(raw)).decode("ascii")
+        self.assertGreater(len(payload), 255)
+        result = dict(code=0, stdout=payload, truncated=False)
+        with patch.object(batches, "command", return_value=result), \
+                patch.object(os, "get_exec_path", return_value=["/bin", ".", "rel", "/extra", "/extra"]):
+            self.assertEqual(batches.worker_path(), os.pathsep.join(core + ["/extra"]))
+
+    def test_unset_or_empty_path_uses_default(self):
+        for code, stdout in [(1, ""), (0, ""), (0, "Cg==")]:
+            result = dict(code=code, stdout=stdout, truncated=False)
+            with self.subTest(result=result), patch.object(batches, "command", return_value=result), \
+                    patch.object(os, "get_exec_path", return_value=["/extra"]):
+                self.assertEqual(batches.worker_path(), os.defpath + os.pathsep + "/extra")
+
+
 class BatchTest(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -160,10 +181,12 @@ class BatchTest(unittest.TestCase):
         self.send_error = None
         self.sends = []
         self.wait_status = {"reason": "status", "status": "idle"}
+        self.path_result = dict(code=0, stdout="L2Jpbgo=", truncated=False)
+        self.real_start = batches.start_worker
 
         overrides = patch.multiple(
             batches, APP_HOME=self.home, DB=self.home / "batches.sqlite3",
-            DISPATCH_INTERVAL=0, worker_path=lambda: "/bin",
+            DISPATCH_INTERVAL=0,
             command=self.core, topology=lambda: [self.space], start_worker=self.start,
             place=lambda *_: None, operate=self.rename_tab,
         )
@@ -189,6 +212,9 @@ class BatchTest(unittest.TestCase):
 
     def core(self, executable, op, address, *args, **kwargs):
         self.assertEqual(executable, "hc")
+        if op == "exec":
+            self.assertEqual((address, *args), ("--json", "--", "/usr/bin/printenv", "PATH"))
+            return self.path_result
         if op == "get":
             if address == self.address:
                 return copy.deepcopy(self.terminal)
@@ -239,6 +265,44 @@ class BatchTest(unittest.TestCase):
 
     def remove(self):
         self.cli("remove-profile", "--id", self.profile, "--version", "1")
+
+    def test_dispatch_sends_decoded_path_to_terminal_run(self):
+        self.path_result["stdout"] = base64.b64encode(b"/core:/bin\n").decode("ascii")
+        self.terminal = {"pid": 123}
+        with patch.object(batches, "start_worker", self.real_start), \
+                patch.object(os, "get_exec_path", return_value=["/bin", "/extra"]), \
+                patch.object(subprocess, "Popen") as connect:
+            proc = connect.return_value.__enter__.return_value
+            proc.stdout = [json.dumps({"id": 1, "result": {"address": self.address}})]
+            self.dispatch("01")
+        request = json.loads(proc.stdin.write.call_args.args[0])
+        self.assertEqual(request["method"], "terminal.run")
+        params = request["params"]
+        self.assertEqual(params["env"], {"PATH": "/core:/bin:/extra"})
+        self.assertEqual(params["argv"][:2], ["codex", "--no-daemon"])
+        self.assertEqual((params["parent"], params["caller"]), (self.main, self.main))
+        self.assertEqual(params["labels"], {"worker": self.profile, "batch": "01"})
+
+    def test_invalid_path_stops_dispatch_before_launch(self):
+        for i, result in enumerate([
+            dict(code=2, truncated=False, stdout=""),
+            dict(code=0, truncated=True, stdout=""),
+            dict(code=0, truncated=False, timed_out=True, stdout=""),
+            dict(truncated=False, stdout=""),
+            dict(code=0, stdout=""),
+            dict(code=0, truncated=False),
+            dict(code=0, truncated=False, stdout=42),
+            dict(code=0, truncated=False, stdout="L2Jpbgo=!"),
+            dict(code=0, truncated=False, stdout="AA=="),
+        ], 1):
+            batch = f"{i:02}"
+            with self.subTest(result=result):
+                self.path_result = result
+                with self.assertRaisesRegex(ValueError, "PATH|搜索路径|stdout"):
+                    self.dispatch(batch)
+                self.assertIsNone(self.terminal)
+                row = self.row(batch)
+                self.assertEqual((row["state"], row["unsent"]), ("dispatch_failed", 1))
 
     def test_profile_version_pins_the_brief_even_after_equivalent_edit(self):
         self.edit()

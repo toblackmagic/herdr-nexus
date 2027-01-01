@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.1 (2027-01-02)
+
+- Fix `ENAMETOOLONG` when newly launched Workers look up tools such as `tar`, `rg` and `fd`. Nexus now decodes the core's PATH before adding local tool directories. Existing Workers keep their original environment.
+
 ## v0.2.0 (2026-12-30)
 
 - Task Batches now shares a resizable right sidebar with Files and Changes. All three buttons show an icon and label. Click the highlighted button again to close the sidebar.

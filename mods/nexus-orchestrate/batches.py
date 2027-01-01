@@ -1,5 +1,7 @@
 """Local Herdr desktop dispatch, placement and batch review."""
 import argparse
+import base64
+import binascii
 from contextlib import closing, contextmanager
 import fcntl
 import json
@@ -342,9 +344,22 @@ def launch_args(text):
 def worker_path():
     # Keep the core's search order; supplement it with this local caller's tools.
     path_result = command("hc", "exec", "--json", "--", "/usr/bin/printenv", "PATH")
-    if path_result["code"] not in (0, 1) or path_result.get("truncated"):
+    if (not isinstance(path_result, dict) or path_result.get("code") not in (0, 1)
+            or path_result.get("truncated") is not False or path_result.get("timed_out")):
         raise ValueError("无法读取本机 core 的程序搜索路径。")
-    core_path = path_result["stdout"].rstrip("\n") or os.defpath
+    core_path = os.defpath
+    if path_result["code"] == 0:
+        payload = path_result.get("stdout")
+        if not isinstance(payload, str):
+            raise ValueError("hc exec 的 stdout 缺失或类型异常。")
+        try:
+            raw = base64.b64decode(payload, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("hc exec 的 PATH 输出不是有效的 Base64。") from exc
+        if b"\x00" in raw:
+            raise ValueError("core 的 PATH 含有空字节。")
+        # Remove only the newline added by printenv, after decoding hc's stdout.
+        core_path = os.fsdecode(raw[:-1] if raw.endswith(b"\n") else raw) or os.defpath
     paths = core_path.split(os.pathsep) + [p for p in os.get_exec_path() if os.path.isabs(p)]
     return os.pathsep.join(dict.fromkeys(paths))
 
