@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.2 (2027-01-02)
+
+- The orchestration skill now guides the lead through delegating design, review and independent testing according to the risk of the change.
+- Start new goals and independent checks in fresh conversations. The skill explains when to retain context for a follow-up and how to verify a reset before reusing a terminal.
+- Review each Worker’s assignment separately from final delivery. A test report can pass review while a defect still blocks delivery. The skill covers fixes, design revisions and retesting when the build changes.
+
 ## v0.2.1 (2027-01-02)
 
 - Fix `ENAMETOOLONG` when newly launched Workers look up tools such as `tar`, `rg` and `fd`. Nexus now decodes the core's PATH before adding local tool directories. Existing Workers keep their original environment.
